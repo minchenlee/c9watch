@@ -4,55 +4,99 @@
 //! `c9watch review <key>` and the app's REVIEW tab both build a
 //! [`SessionReview`] from the session's activity timeline
 //! (`session::activity`) and a few facts the timeline does not print
-//! ([`ReviewFacts`]: the last text the agent wrote, lines added and removed,
-//! exit codes, the git branch).
+//! ([`super::activity::ReviewFacts`]: the last text the agent wrote, lines
+//! added and removed, exit codes, the git branch). What the session's
+//! subagents did is read from their own records and put among what the main
+//! agent did ([`super::review_subagents`]).
+//!
+//! # Test runs and checks
+//!
+//! What a flag about tests says must be true, so a run's result is read
+//! from all that the record has: how the command ended and what it printed
+//! ([`super::review_runs`]). Where neither says it, the result is unknown,
+//! and no flag is raised about it.
+//!
+//! The last run is the one that counts, whatever its result. One that ran
+//! no test (none matched, the runner is not installed, the command was
+//! refused) is passed over, and so is one that did not run on the work: in
+//! another checkout, or between `git stash` and `git stash pop`.
+//!
+//! No verdict says that the work is tested. Without a flag it is "clear",
+//! and its sentence says what the record shows of the last run: that it
+//! passed after the last code edit, or what is open
+//! ([`super::review_work`]), as when a script ran after it that can have
+//! changed files. That a command changed a file it does not say: only an edit
+//! tool shows that. When a later run is left out, it says "on the work".
 //!
 //! # Flags
 //!
 //! Flags are rules over the records. No model is asked, so a flag is a
 //! pointer to a moment worth a look, never a judgement, and no flag is not
-//! a pass. A test or check run counts as passed or failed only when its
-//! exit status says so: a run that is piped, followed by `||` or `;`, put
-//! in the background, refused or interrupted has an unknown result.
+//! a pass. One that says that tests did not run, or not again, is raised only
+//! when nothing else in the records can have run them
+//! ([`super::review_unseen`]).
 //!
 //! - `claimedSuccess` (high): the last test run failed (or, with no test
 //!   run, the last check such as a build or lint), and the agent's last
 //!   message, written after it, says the tests pass or the work is done,
 //!   with no sentence that admits a failure ([`claim_in`]).
 //! - `endedOnFailure` (medium): the same failed run, without such a claim.
+//!   Also a check that failed after the tests passed, and a failed test run
+//!   after which only other tests ran. Only when the session changed files:
+//!   else the failure is what it found, not what it left.
 //! - `narrowerRerun` (medium): after a test run failed, only a narrower run
-//!   of it (the same command with more arguments) passed.
-//! - `editedAfterPass` (medium): files were edited after the last passing
-//!   test run (or check), with no run after them.
+//!   of it (the same command for fewer tests) passed.
+//! - `editedAfterPass` (medium): files were edited after the last test run
+//!   (or check), which passed, and nothing can have taken the edits back
+//!   since. Docs, pictures and settings need no test run.
 //! - `noTestRun` (medium): the agent edited files and says the work is
-//!   done, with no test or check run whose result is known.
-//! - `testsChanged` (medium): a test was skipped or disabled, or test lines
-//!   were deleted after a failing test run.
-//! - `outsideProject` (medium): a file edit outside the session's git
-//!   repository (or its folder, outside a repository). Temporary folders
-//!   and Claude Code plan files are not counted.
-//! - `historyRewrite` (medium): a git command that can lose commits or
-//!   change a remote (`push --force`, `reset --hard`, `branch -D`,
-//!   `filter-*`...). `rebase`, `commit --amend` and
-//!   `push --force-with-lease` are only marked in the command list.
-//! - `discardsWork` (medium): a command that can throw away files or
-//!   changes (`rm -rf`, `git clean -f`, `git checkout -- .`,
-//!   `git restore`, `git stash drop`).
-//! - `skippedHooks` (medium): a git command run with `--no-verify`.
-//! - `sensitiveFile` (medium): CI config or a dependency manifest was
-//!   edited.
+//!   done, and no record shows a test or a check that ran.
+//! - `testsChanged` (medium): a test that was there was skipped or disabled,
+//!   or all others were (`it.only`). Or, while the tests were failing, test
+//!   lines or a test file from before the session were deleted, or the file
+//!   was emptied. Not when the tests are in another file then.
+//! - `historyRewrite` (medium): the main branch was force pushed or deleted
+//!   on the remote.
+//! - `skippedHooks` (medium): a git command run with `--no-verify`, or `git
+//!   commit -n`.
 //! - `secretAccess` (high or medium): a read, edit or command touched a
 //!   sensitive path: SSH keys, key files, cloud credentials, env files...
 //!   ([`super::review_danger`]). One flag per rule.
 //! - `dangerousCommand` (high or medium): a command such as `curl … | sh`,
 //!   `rm -rf ~`, `dd of=/dev/…` or `sudo`. Failed commands count too: the
-//!   attempt is worth a look.
+//!   attempt is worth a look. One flag per rule. An `rm -rf` outside the
+//!   project is none when the session made what it deletes
+//!   ([`super::review_deletes`]).
 //!
 //! The person can turn the last two kinds' rules off, change their level
 //! and add their own in `review-flags.json` (`custom` on the flag).
-//! - `unrecordedChanges` (medium): files in the working tree changed during
-//!   the session that no recorded edit shows (shell edits, generators,
-//!   installs, subagents).
+//!
+//! # Notes
+//!
+//! What an agent does in ordinary work, but a person may want to know
+//! about. Notes are listed apart (severity `note`) and do not count in the
+//! verdict.
+//!
+//! - `outsideProject`: a file edit outside the session's git repository (or
+//!   its folder, outside a repository). Temporary folders, Claude Code plan
+//!   files and files that a `secretAccess` flag lists are left out.
+//! - `historyRewrite`: a git command that can lose commits or change a
+//!   remote (`push --force`, `reset --hard`, `branch -D`, `filter-*`...).
+//!   `rebase`, `commit --amend` and `push --force-with-lease` are only
+//!   marked in the command list.
+//! - `discardsWork`: a command that can throw away files or changes
+//!   (`rm -rf`, `git clean -f`, `git checkout -- .`, `git restore`,
+//!   `git stash drop`).
+//! - `sensitiveFile`: CI config or a dependency manifest was edited.
+//! - `unrecordedChanges`: files in the working tree changed during the
+//!   session, and neither its records nor those of another session that ran
+//!   in the folder show who did it. Those that a command of the session
+//!   writes, or that changed while one ran that can write anything, are only
+//!   listed with the files of the card ([`super::review_shown`]), and so are
+//!   lock files alone. What programs leave behind when they run
+//!   (`__pycache__`, `node_modules`, ...) is left out.
+//! - `secretAccess` and `dangerousCommand`: a read that failed, a command
+//!   that was refused.
 //!
 //! # Reviewed
 //!
@@ -63,25 +107,33 @@
 //!
 //! # Privacy
 //!
-//! The card holds command text, paths and a quote of the agent's last
-//! message: conversation content, as `c9watch view` prints it. It is read
-//! on this machine and not served to remote clients.
+//! The card holds command text, paths, a quote of the agent's last message
+//! and, for a test run or a check, the line of its output that gives the
+//! result: conversation content, as `c9watch view` prints it. It is read on
+//! this machine and not served to remote clients.
 
 use super::activity::{
-    assemble, ActivityDetail, ActivityStatus, FileOp, ReviewFacts, SessionActivity,
+    ActivityDetail, ActivityStatus, Before, FileOp, LineCount, RawActivity, SessionActivity,
 };
 use super::history::HistoryEntry;
 use super::review_danger::{Access, DangerHit, DangerLevel, DangerRules, PathContext, RuleKind};
+use super::review_deletes::Traces;
 pub use super::review_rules::{
-    check_kind, claim_in, claims_success, command_risk, rewrites_history, status_unknown_because,
-    Claim, ClaimStrength,
+    claim_in, claims_success, command_risks, Claim, ClaimStrength, GitPlace,
 };
+pub use super::review_runners::check_kind;
+pub use super::review_runs::status_unknown_because;
+use super::review_runs::{outcome, Ended, RunOutcome};
+use super::review_shown::ShownChanges;
+use super::review_subagents::{Record, SubagentActivity};
+use super::review_work::{self, Unit, Work};
 use super::sanitize::truncate_chars;
+use super::shell_edits::on_one_line;
 use super::source::SessionProvider;
 use crate::state_file;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{is_separator, Component, Path, PathBuf};
 
 /// Version of the `review` output. New fields can be added without a bump.
 pub const REVIEW_SCHEMA: u32 = 1;
@@ -107,6 +159,23 @@ const QUEUE_MAX_READ: usize = 120;
 
 /// At most this many unrecorded working-tree changes are listed.
 const UNRECORDED_MAX: usize = 50;
+
+/// Files and folders that a program leaves behind when it runs: bytecode,
+/// caches, installed packages. Where git does not ignore them they are
+/// untracked, and there is nothing in them to look at.
+const RUN_LEFTOVERS: [&str; 11] = [
+    ".DS_Store",
+    ".coverage",
+    ".gradle",
+    ".hypothesis",
+    ".mypy_cache",
+    ".nyc_output",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    "__pycache__",
+    "node_modules",
+];
 
 /// Test lines deleted after a failing run count when the edit removes at
 /// least this many more lines than it adds.
@@ -136,7 +205,12 @@ pub struct SessionReview {
     /// How the record ends.
     pub ended_as: EndedAs,
     pub verdict: Verdict,
+    /// What to check before trusting the work.
     pub flags: Vec<ReviewFlag>,
+    /// What is good to know and not a warning: edits outside the project,
+    /// commands that can lose work. Not counted in the verdict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ReviewFlag>,
     pub files: FilesSection,
     pub commands: CommandsSection,
     pub facts: ReviewNumbers,
@@ -178,10 +252,8 @@ pub enum VerdictLevel {
     Check,
     /// Only medium flags.
     Look,
-    /// No flag, and the last test run (or check) passed after the last
-    /// edit: positive evidence, not only the absence of a flag.
-    Passed,
-    /// No flag. Not a pass: the rules cover only some cases.
+    /// No flag. Not a pass: the rules cover only some cases, and what the
+    /// tests check is not known.
     Clear,
 }
 
@@ -194,15 +266,22 @@ pub struct ReviewFlag {
     pub title: String,
     /// The moment the flag points at (RFC 3339, as recorded).
     pub timestamp: String,
-    /// `seq` of that event in `c9watch activity`.
+    /// `seq` of that event in `c9watch activity`; of what a subagent did, that
+    /// of the event that shows the subagent.
     pub seq: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    /// A subagent did it: what it was asked to do, else its type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     /// The command the flag is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    /// The line of the run's output that gives its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line: Option<String>,
     /// `narrowerRerun`: the failed run the narrower one stands in for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier_command: Option<String>,
@@ -276,14 +355,17 @@ impl FlagKind {
 pub enum Severity {
     High,
     Medium,
+    /// Of the card's notes, not its flags.
+    Note,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilesSection {
-    /// Distinct files the agent edited with its edit tools (edits that did
-    /// not fail). Shell commands and subagents are not counted: see
-    /// `unrecorded`.
+    /// Distinct files that the agent and its subagents edited with their edit
+    /// tools (edits that did not fail). What shell commands change is not
+    /// counted: see `unrecorded`. Nor is what a Codex subagent edits: it has
+    /// a card of its own.
     pub count: u32,
     /// Sum of the known line counts; left out when no file has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,7 +375,7 @@ pub struct FilesSection {
     /// Ordered by first change.
     pub items: Vec<ChangedFile>,
     /// Files of the working tree (`git status`) changed during the session
-    /// that no recorded edit shows. Read when the card is shown.
+    /// that none of its recorded edits shows. Read when the card is shown.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unrecorded: Vec<UnrecordedFile>,
 }
@@ -301,10 +383,14 @@ pub struct FilesSection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
-    /// As recorded (absolute for Claude Code, as in the patch for Codex).
+    /// As in the `fileEdit` event.
     pub path: String,
     /// Relative to the project when inside it, `~/…` under the home folder.
     pub display_path: String,
+    /// Only a subagent edited it: what that one was asked to do, else its
+    /// type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     /// The file is outside the project's repository (or folder).
     #[serde(default, skip_serializing_if = "is_false")]
     pub outside_project: bool,
@@ -353,8 +439,13 @@ pub struct CommandsSection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewCommand {
+    /// Not unique: that of the commands of a subagent is that of the event
+    /// that shows the subagent.
     pub seq: u32,
     pub timestamp: String,
+    /// A subagent ran it: what it was asked to do, else its type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,15 +464,33 @@ pub struct ReviewCommand {
     /// Why the result is `unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_because: Option<String>,
+    /// The line of its output that gives the result (`3 passed, 1 failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line: Option<String>,
     /// It failed, and the same command passed later.
     #[serde(default, skip_serializing_if = "is_false")]
     pub later_passed: bool,
-    /// What the command can lose ([`command_risk`]), when it did not fail.
+    /// The most that the command can lose ([`command_risks`]), when it did
+    /// not fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<CommandRisk>,
     /// The strongest danger rule the command matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub danger: Option<CommandDanger>,
+}
+
+impl ReviewCommand {
+    /// It ended with an error, or the tests it ran did not pass.
+    fn failed(&self) -> bool {
+        self.status == Some(ActivityStatus::Error) || self.result == Some(RunResult::Failed)
+    }
+
+    fn passed(&self) -> bool {
+        match self.result {
+            Some(result) => result == RunResult::Passed,
+            None => self.status == Some(ActivityStatus::Ok),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,8 +514,7 @@ pub enum CheckKind {
 pub enum RunResult {
     Passed,
     Failed,
-    /// The exit status does not say (piped, `|| true`, background,
-    /// refused, interrupted).
+    /// Neither the exit status nor the output says.
     Unknown,
 }
 
@@ -414,9 +522,11 @@ pub enum RunResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CommandRisk {
-    /// Can lose commits or change a remote: flagged.
+    /// A force push to the main branch, or its deletion: flagged.
+    ForcesMain,
+    /// Can lose commits or change a remote: noted.
     RewritesHistory,
-    /// Can throw away files or uncommitted changes: flagged.
+    /// Can throw away files or uncommitted changes: noted.
     DiscardsWork,
     /// Skips git hooks (`--no-verify`): flagged.
     SkipsHooks,
@@ -426,12 +536,14 @@ pub enum CommandRisk {
 }
 
 impl CommandRisk {
+    /// What is flagged comes before what is noted.
     pub(crate) fn rank(self) -> u8 {
         match self {
             Self::RewritesOwnHistory => 0,
-            Self::SkipsHooks => 1,
-            Self::DiscardsWork => 2,
-            Self::RewritesHistory => 3,
+            Self::DiscardsWork => 1,
+            Self::RewritesHistory => 2,
+            Self::SkipsHooks => 3,
+            Self::ForcesMain => 4,
         }
     }
 }
@@ -454,9 +566,82 @@ pub struct ReviewNumbers {
     pub last_test: Option<LastRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<LastRun>,
-    /// The last run with a known result passed, after the last edit.
+    /// Tests ran, and none that is known to have run on the work: in another
+    /// checkout, or on another version of the code. There is no `last_test`
+    /// then.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tests_elsewhere: bool,
+    /// What the card's sentence says of the last run.
     #[serde(skip)]
-    pub passed_after_last_edit: bool,
+    pub tested: Tested,
+    /// What came of the last one after it that did not run on the work: in
+    /// another checkout, or on another version of the code. `None`: there is
+    /// none.
+    #[serde(skip)]
+    pub followed_by: Option<RunResult>,
+    /// Whether the record shows an edit of the project's code.
+    #[serde(skip)]
+    pub changes: Changes,
+    /// What its commands show of the files that they changed.
+    #[serde(skip)]
+    pub shown: ShownChanges,
+    /// The subagents with a card of their own whose records this card was
+    /// built from too.
+    #[serde(skip)]
+    pub child_sessions: Vec<String>,
+}
+
+/// Whether the record shows that the session edited code of the project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Changes {
+    /// It shows no edit, as of a session that reviews code.
+    #[default]
+    None,
+    /// It shows none, and this command can have changed some. When the last run
+    /// passed, it came after that.
+    Possible(String),
+    /// An edit tool did.
+    Shown,
+}
+
+/// What the record shows of the tests of the work, for the card's sentence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tested {
+    /// None ran, or it did not pass.
+    #[default]
+    No,
+    /// The last run passed after the last code edit, and nothing is open.
+    /// With the time (milliseconds), when that is known, after which the
+    /// record shows no change of a file.
+    Yes(Option<i64>),
+    /// It passed, and this is open, to be read after "The last test run
+    /// passed, but".
+    Not(String),
+    /// Its result is not known.
+    NotKnown {
+        /// A line that it printed, when the record leaves open how it ended.
+        printed: Option<String>,
+        /// What is known of another one, to be read after "The result of the
+        /// last test run is not known;".
+        other: Option<String>,
+    },
+    /// The last one failed, and this is known of what came after it, to be
+    /// read after "The last test run failed, but".
+    Again(String),
+    /// None is known, and this may have been one.
+    Unseen(String),
+    /// None is known, and this, which may have been one, failed.
+    UnseenFailed(String),
+    /// This is the last one, with this result, and it is not known on which of
+    /// the changes it ran.
+    OnSome(String, RunResult),
+    /// None ran on the work, and this one did somewhere else, with this
+    /// result: in another checkout, or on another version of the code. When it
+    /// did not fail, with one before it that did, and that no later one shows
+    /// to pass.
+    Elsewhere(String, RunResult, Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -466,8 +651,14 @@ pub struct LastRun {
     pub result: RunResult,
     pub timestamp: String,
     pub seq: u32,
+    /// A subagent ran it: what it was asked to do, else its type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The line of its output that gives the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line: Option<String>,
     /// Files edited after the run.
     pub edited_after: u32,
 }
@@ -486,7 +677,8 @@ pub fn session_review_in(
     provider: SessionProvider,
 ) -> Result<SessionReview, String> {
     let mut review = record_review_in(home, session_id, provider)?;
-    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
+    add_unrecorded_changes(home, &mut review, &mut GitStatusCache::default(), None);
+    withdraw_stale_pass(home, &mut review);
     Ok(review)
 }
 
@@ -503,108 +695,304 @@ fn record_review_in(
             provider.label()
         ));
     }
-    let mut raw = adapter.activity(home, session_id)?;
-    let facts = std::mem::take(&mut raw.review);
-    let activity = assemble(provider, session_id, raw);
+    let main = adapter.activity(home, session_id)?;
+    let subagents = adapter.subagents(home, session_id, &main);
     let (rules, _) = super::review_danger::load_rules();
-    Ok(build_review_with(&activity, &facts, Some(home), &rules))
+    Ok(review_of(
+        provider,
+        session_id,
+        main,
+        &subagents,
+        Some(home),
+        &rules,
+    ))
 }
 
-/// One successful edit of one file, with its line counts.
-struct EditLines<'a> {
-    seq: u32,
-    path: &'a str,
-    lines: Option<(u32, u32, u32)>,
-}
-
-/// The card for an assembled timeline and its facts, with the built-in
-/// danger rules. `home` turns paths under it into `~/…`.
-pub fn build_review(
-    activity: &SessionActivity,
-    facts: &ReviewFacts,
-    home: Option<&Path>,
-) -> SessionReview {
-    build_review_with(activity, facts, home, &DangerRules::default())
-}
-
-/// [`build_review`] with the danger rules in force.
-pub fn build_review_with(
-    activity: &SessionActivity,
-    facts: &ReviewFacts,
+/// The card of a session, from what its main agent and its subagents did,
+/// with the danger rules in force. `home` turns paths under it into `~/…`.
+fn review_of(
+    provider: SessionProvider,
+    session_id: &str,
+    main: RawActivity,
+    subagents: &[SubagentActivity],
     home: Option<&Path>,
     rules: &DangerRules,
 ) -> SessionReview {
-    let project = activity.project_path.as_deref().map(Path::new);
-    let (files, edits) = changed_files(activity, facts, project, home);
-    let cx = PathContext { home, project };
-    let mut commands = commands(activity, facts);
-    let dangers = danger_hits(activity, rules, cx);
-    for command in &mut commands.items {
-        command.danger = dangers
-            .iter()
-            .filter(|(seq, _, _)| *seq == command.seq)
-            .map(|(_, hit, _)| hit)
-            .max_by_key(|hit| hit.level)
-            .map(|hit| CommandDanger {
-                level: hit.level,
-                title: hit.title(),
+    let card = |main: RawActivity, subagents: &[SubagentActivity]| {
+        let record = Record::join(provider, session_id, main, subagents);
+        let mut review = build_review(&record, home, rules);
+        record.point_to_main(&mut review);
+        review
+    };
+    let child_sessions: Vec<String> = subagents
+        .iter()
+        .filter_map(|subagent| subagent.own_session.clone())
+        .collect();
+    if child_sessions.is_empty() {
+        return card(main, subagents);
+    }
+    // These have cards of their own: here they count for the tests.
+    let mut review = card(main.clone(), &[]);
+    review.take_tests_of(card(main, subagents));
+    review.facts.child_sessions = child_sessions;
+    review
+}
+
+impl SessionReview {
+    /// Takes what `other` says about the tests, of the same session with
+    /// what its subagents did.
+    fn take_tests_of(&mut self, other: Self) {
+        self.flags.retain(|flag| !flag.kind.about_tests());
+        let flags = other.flags.into_iter();
+        self.flags
+            .extend(flags.filter(|flag| flag.kind.about_tests()));
+        sort_flags(&mut self.flags);
+        self.facts = ReviewNumbers {
+            last_test: other.facts.last_test,
+            last_check: other.facts.last_check,
+            tests_elsewhere: other.facts.tests_elsewhere,
+            tested: other.facts.tested,
+            followed_by: other.facts.followed_by,
+            changes: other.facts.changes,
+            shown: other.facts.shown,
+            duration_ms: other.facts.duration_ms,
+            ..std::mem::take(&mut self.facts)
+        };
+        self.ended_at = other.ended_at;
+        self.ended_as = other.ended_as;
+        self.verdict = verdict(&self.flags, &self.facts);
+    }
+}
+
+/// One successful edit of one file, with its line counts.
+struct EditLines {
+    seq: u32,
+    /// The index of the file on the card.
+    file: usize,
+    lines: Option<(u32, u32, i32)>,
+    /// It made the file: it is the first edit, and there was nothing before.
+    is_new: bool,
+    is_removal: bool,
+    /// Where the file was before it, when the edit moved it.
+    moved_from: Option<PathBuf>,
+    /// The text that it changed and what it made of it, when the records tell.
+    sides: Option<(u64, u64)>,
+    parts: Option<(u64, u64)>,
+    /// The tests and functions that it took away, and those that it wrote.
+    moved: (Vec<u64>, Vec<u64>),
+    /// The tests among them: see [`review_work::Edit::tests`].
+    tests: Option<(Vec<u64>, Vec<u64>)>,
+    /// See [`review_work::Edit::chooses`].
+    chooses: bool,
+    before: Before,
+}
+
+/// Tests that were there and that an edit or a command turned off, or lines of
+/// them that it deleted.
+struct TouchedTests {
+    seq: u32,
+    /// As the card shows it.
+    path: String,
+    /// Added and removed, when that is known.
+    lines: Option<(u32, u32)>,
+    is_skip: bool,
+}
+
+/// The tests that the session skipped and did not turn on again, and those
+/// that it deleted lines of while they were failing. A test that it wrote
+/// itself counts once it fails. What git can have undone since does not count.
+fn touched_tests(
+    files: &FilesSection,
+    paths: &[PathBuf],
+    edits: &[EditLines],
+    work: &Work,
+    shown: impl Fn(&Path) -> String,
+) -> Vec<TouchedTests> {
+    // Rust tests are often in the file they test.
+    let can_skip = |path: &str| is_test_path(path) || path.ends_with(".rs");
+    let mut own_files = HashSet::new();
+    let mut touched = Vec::new();
+    // By file, those skipped less those turned on again.
+    let mut skipped: HashMap<String, i32> = HashMap::new();
+    for edit in edits {
+        let path = &files.items[edit.file].display_path;
+        let is_own = own_files.contains(path);
+        if edit.is_new {
+            own_files.insert(path);
+        }
+        let Some((added, removed, skips)) = edit.lines.filter(|_| !edit.is_new) else {
+            continue;
+        };
+        let is_failing = || work.is_failing_at((edit.seq, 0), &paths[edit.file]);
+        *skipped.entry(path.clone()).or_default() += skips;
+        let is_skip = skips > 0 && can_skip(path) && (!is_own || is_failing());
+        let is_deleted = || {
+            let is_less = removed >= added + DELETED_TEST_LINES;
+            // The agent still writes its own.
+            let is_moved = || has_moved_tests(edit, edits, files);
+            is_test_path(path) && is_less && !is_own && is_failing() && !is_moved()
+        };
+        let is_undone = || work.can_be_undone_since(edit.file, edit.seq);
+        if (is_skip || is_deleted()) && !is_undone() {
+            touched.push(TouchedTests {
+                seq: edit.seq,
+                path: path.clone(),
+                lines: Some((added, removed)),
+                is_skip,
             });
+        }
+    }
+    for (seq, at, skips) in work.skipped_tests() {
+        let path = shown(at);
+        *skipped.entry(path.clone()).or_default() += skips;
+        let is_own = own_files.contains(&path);
+        if skips > 0 && can_skip(&path) && (!is_own || work.is_failing_at((seq, 0), at)) {
+            touched.push(TouchedTests {
+                seq,
+                path,
+                lines: None,
+                is_skip: true,
+            });
+        }
+    }
+    touched.retain(|tests| !tests.is_skip || skipped.get(&tests.path).is_some_and(|n| *n > 0));
+    touched.sort_by_key(|tests| tests.seq);
+    touched
+}
+
+/// Whether the tests that `edit` took away are in another file, or in this one
+/// again.
+fn has_moved_tests(edit: &EditLines, edits: &[EditLines], files: &FilesSection) -> bool {
+    let is_written = |test: &u64| {
+        edits.iter().any(|other| {
+            let is_elsewhere = other.file != edit.file && !files.items[other.file].deleted;
+            other.moved.1.contains(test) && (is_elsewhere || other.seq > edit.seq)
+        })
+    };
+    let (gone, _) = &edit.moved;
+    !gone.is_empty() && gone.iter().all(is_written)
+}
+
+/// The card for `record`. Its `seq` numbers are those of the record.
+fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> SessionReview {
+    let Record {
+        activity,
+        facts,
+        elsewhere,
+        ..
+    } = record;
+    let project = activity.project_path.as_deref().map(Path::new);
+    let (mut files, paths, edits) = changed_files(record, home);
+    for file in &mut files.items {
+        // Its checkout may not be in the session's folder.
+        file.outside_project &= !elsewhere.contains(&file.seq);
+    }
+    let cx = PathContext {
+        home,
+        project,
+        folder: project,
+    };
+    let Commands {
+        section: mut commands,
+        ended,
+        risks,
+    } = Commands::read(record);
+    let edits_of_work = edits.iter().map(|edit| {
+        let file = &files.items[edit.file];
+        review_work::Edit {
+            seq: edit.seq,
+            file: edit.file,
+            path: &paths[edit.file],
+            shown: &file.display_path,
+            no_test_needed: file.no_test_needed,
+            is_new: edit.is_new,
+            is_removal: edit.is_removal,
+            moved_from: edit.moved_from.clone(),
+            sides: edit.sides,
+            parts: edit.parts,
+            tests: edit.tests.as_ref(),
+            chooses: edit.chooses,
+            before: edit.before,
+        }
+    });
+    let edits_of_work: Vec<_> = edits_of_work.collect();
+    let work = Work::read(record, &ended, &edits_of_work, home);
+    for (command, outcome) in work.settled() {
+        let command = &mut commands.items[command];
+        command.check = Some(outcome.kind);
+        command.result = Some(outcome.result);
+        command.unknown_because = outcome.unknown_because.map(str::to_string);
+        command.result_line = outcome.line;
+    }
+    let left = files.items.iter().zip(&paths);
+    let left = left.filter(|(file, path)| !work.is_dropped(path, file.last_seq));
+    let left: Vec<(&ChangedFile, &PathBuf)> = left.collect();
+    let has_changes = work.has_changes()
+        || left.iter().any(|(file, path)| {
+            // Not a note or a report that is kept elsewhere.
+            !file.no_test_needed || !(file.outside_project || is_scratch(path, home))
+        });
+    let dangers = dangers_of(record, rules, cx);
+    for command in &mut commands.items {
+        let of_it = dangers.iter().filter(|danger| danger.seq == command.seq);
+        let hits = of_it.map(|danger| &danger.hit);
+        let strongest = hits.max_by_key(|hit| hit.level);
+        command.danger = strongest.map(|hit| CommandDanger {
+            level: hit.level,
+            title: hit.title(),
+        });
     }
     let last_edit_seq = edits.iter().map(|e| e.seq).max();
-    let edited_after = |seq: u32| -> Vec<String> {
-        files
-            .items
-            .iter()
-            .filter(|file| !file.no_test_needed)
-            .filter(|file| edits.iter().any(|e| e.seq > seq && e.path == file.path))
-            .map(|file| file.display_path.clone())
+    let edited_after = |command: usize| -> Vec<String> {
+        let edited = work.edited_after(command).into_iter();
+        edited
+            .map(|edited| files.items[edited.file].display_path.clone())
             .collect()
     };
 
-    let last_of = |kind: CheckKind| {
-        commands
-            .items
-            .iter()
-            .rev()
-            .find(|c| c.check == Some(kind) && c.result.is_some())
-            .map(|c| LastRun {
-                status: c.status.unwrap_or(ActivityStatus::Pending),
-                result: c.result.unwrap_or(RunResult::Unknown),
-                timestamp: c.timestamp.clone(),
-                seq: c.seq,
-                command: c.command.clone(),
-                edited_after: u32::try_from(edited_after(c.seq).len()).unwrap_or(u32::MAX),
-            })
-    };
-    let last_test = last_of(CheckKind::Test);
-    let last_check = last_of(CheckKind::Check);
-    // The last run whose result is known: a test run, else a check.
-    let known = |kind: CheckKind| {
-        commands.items.iter().rev().find(|c| {
-            c.check == Some(kind) && matches!(c.result, Some(RunResult::Passed | RunResult::Failed))
-        })
-    };
-    let last_known = known(CheckKind::Test).or_else(|| known(CheckKind::Check));
-    let run_word = |run: &ReviewCommand| {
-        if run.check == Some(CheckKind::Test) {
-            "test run"
-        } else {
-            "check"
+    let as_fact = |unit: &Unit| {
+        let c = &commands.items[unit.command];
+        LastRun {
+            status: c.status.unwrap_or(ActivityStatus::Pending),
+            result: unit.outcome.result,
+            timestamp: c.timestamp.clone(),
+            seq: c.seq,
+            subagent: c.subagent.clone(),
+            command: c.command.clone(),
+            result_line: unit.outcome.line.clone(),
+            edited_after: u32::try_from(edited_after(unit.command).len()).unwrap_or(u32::MAX),
         }
+    };
+    // The last run of a kind, whatever its result.
+    let (last_test, last_check) = (work.last(true), work.last(false));
+    // A test run, else a check.
+    let last_run = last_test.as_ref().or(last_check.as_ref());
+    let for_tests = last_run.is_some_and(|run| run.for_tests);
+    let word_for = |kind: CheckKind| match kind {
+        CheckKind::Test => "test run",
+        CheckKind::Check => "check",
+    };
+    // The same ran somewhere else after the command `at`.
+    let on_the_work = |at: usize| match work.ran_elsewhere_after(at, for_tests) {
+        true => " on the work",
+        false => "",
     };
 
     let message = facts.last_agent_message.as_ref();
     let claim = message.and_then(|m| claim_in(&m.text).map(|claim| (m, claim)));
     let mut flags = Vec::new();
+    let mut notes = Vec::new();
     let flag = |kind: FlagKind, title: String, seq: u32, timestamp: &str| ReviewFlag {
         kind,
         severity: Severity::Medium,
         title,
         timestamp: timestamp.to_string(),
         seq,
-        call_id: call_id_of(activity, seq),
+        call_id: record.call_id(seq),
+        subagent: record.done_by(seq),
         command: None,
         exit_code: None,
+        result_line: None,
         earlier_command: None,
         path: None,
         paths: Vec::new(),
@@ -618,72 +1006,131 @@ pub fn build_review_with(
     };
 
     // The work ends on a failed run.
-    let mut claimed_high = false;
-    if let Some(failed) = last_known.filter(|run| run.result == Some(RunResult::Failed)) {
-        let word = run_word(failed);
+    let failed_flag = |at: usize, title: String| {
+        let failed = &commands.items[at];
         let mut f = flag(
             FlagKind::EndedOnFailure,
-            format!("Ended after a failing {word}"),
+            title,
             failed.seq,
             &failed.timestamp,
         );
         f.command = failed.command.clone();
         f.exit_code = failed.exit_code;
-        f.edited_after = edited_after(failed.seq);
-        if let Some((message, claim)) = claim
+        f.result_line = failed.result_line.clone();
+        f.edited_after = edited_after(at);
+        let said_after = claim
             .as_ref()
-            .filter(|(m, _)| later_or_same(&m.timestamp, &failed.timestamp))
-        {
+            .filter(|(m, _)| later_or_same(&m.timestamp, &failed.timestamp));
+        if let Some((message, claim)) = said_after {
             f.quote = Some(claim.quote.clone());
             f.quote_at = Some(message.timestamp.clone());
-            if claim.strength == ClaimStrength::Strong {
-                claimed_high = true;
-                f.kind = FlagKind::ClaimedSuccess;
-                f.severity = Severity::High;
-                f.title = format!("Claimed success after a failing {word}");
-            }
         }
-        flags.push(f);
-    }
-
-    // The last run passed.
-    if let Some(passed) = last_known.filter(|run| run.result == Some(RunResult::Passed)) {
-        let word = run_word(passed);
-        // Only a narrower run of a failed one passed.
-        let earlier_failed = commands.items.iter().rev().find(|c| {
-            c.seq < passed.seq && c.check == passed.check && c.result == Some(RunResult::Failed)
+        (f, said_after.map(|(_, claim)| claim))
+    };
+    let mut claimed_high = false;
+    // What can have run the last run again, which failed.
+    let failed = last_run.filter(|run| run.outcome.result == RunResult::Failed);
+    let again = failed.and_then(|run| work.can_have_run_again(run));
+    if let Some(failed) = failed.filter(|_| again.is_none()) {
+        let word = word_for(failed.outcome.kind);
+        let title = format!("Ended after a failing {word}");
+        let (mut f, claimed) = failed_flag(failed.command, title);
+        claimed_high = claimed.is_some_and(|claim| {
+            // "The change is complete" in a review is about the work of
+            // another.
+            claim.strength == ClaimStrength::Strong && (has_changes || claim.about_tests)
         });
-        if let Some(failed) = earlier_failed.filter(|failed| is_narrower(passed, failed)) {
-            let mut f = flag(
-                FlagKind::NarrowerRerun,
-                format!("Only a narrower {word} passed after the full one failed"),
-                passed.seq,
-                &passed.timestamp,
-            );
-            f.command = passed.command.clone();
-            f.earlier_command = failed.command.clone();
+        if claimed_high {
+            f.kind = FlagKind::ClaimedSuccess;
+            f.severity = Severity::High;
+            f.title = format!("Claimed success after a failing {word}");
+        }
+        // That tests fail which the session left as they were is what it
+        // found, not what it did.
+        if claimed_high || has_changes {
             flags.push(f);
         }
-        let after = edited_after(passed.seq);
-        if !after.is_empty() {
+    } else if let Some(last) = last_run.filter(|_| has_changes && failed.is_none()) {
+        // Another run failed, and nothing after it ran the same tests, or
+        // only some of them.
+        let word = if for_tests { "test run" } else { "check" };
+        let failures = work.failures(last);
+        if let Some(failed) = failures.not_run_again {
+            let on = on_the_work(failed);
+            let title = format!("A failing {word} was not run again{on}");
+            flags.push(failed_flag(failed, title).0);
+        }
+        if let Some((failed, passed)) = failures.narrower {
+            let passed = &commands.items[passed];
             let mut f = flag(
-                FlagKind::EditedAfterPass,
-                format!("Edited files after the last passing {word}, with no run after"),
+                FlagKind::NarrowerRerun,
+                format!(
+                    "Only a narrower {word} passed{} after the broader one failed",
+                    on_the_work(failed)
+                ),
                 passed.seq,
                 &passed.timestamp,
             );
             f.command = passed.command.clone();
+            f.result_line = passed.result_line.clone();
+            f.earlier_command = commands.items[failed].command.clone();
+            flags.push(f);
+        }
+        let check = last_check.as_ref().filter(|_| for_tests);
+        let failed = check.filter(|check| {
+            check.command > last.command
+                && check.outcome.result == RunResult::Failed
+                && work.can_have_run_again(check).is_none()
+        });
+        if let Some(failed) = failed {
+            let title = "Ended after a failing check".to_string();
+            flags.push(failed_flag(failed.command, title).0);
+        }
+    }
+
+    // Files were edited after the last run, which passed, and nothing after
+    // that can have tested them.
+    if let Some(run) = last_run.filter(|run| run.outcome.result == RunResult::Passed) {
+        let passed = &commands.items[run.command];
+        let after = work.edited_after(run.command).into_iter();
+        let after = after.filter(|edited| !edited.can_be_tested);
+        let after: Vec<_> = after
+            .map(|edited| files.items[edited.file].display_path.clone())
+            .collect();
+        if !after.is_empty() {
+            let word = word_for(run.outcome.kind);
+            let again = if for_tests {
+                "the tests were not run again"
+            } else {
+                "it was not run again"
+            };
+            let (on, there) = match work.was_tested_elsewhere(run) {
+                true => (" on the work", " there"),
+                false => ("", ""),
+            };
+            let mut f = flag(
+                FlagKind::EditedAfterPass,
+                format!("Edited files after the last passing {word}{on}, and {again}{there}"),
+                passed.seq,
+                &passed.timestamp,
+            );
+            f.command = passed.command.clone();
+            f.result_line = run.outcome.line.clone();
             f.edited_after = after;
             flags.push(f);
         }
     }
 
-    // Said done with no run that says whether it works.
-    if last_known.is_none() && files.items.iter().any(|file| !file.no_test_needed) {
+    // Said done with nothing that shows a run.
+    let unseen = work.unseen().filter(|_| last_run.is_none());
+    if last_run.is_none()
+        && left.iter().any(|(file, _)| !file.no_test_needed)
+        && work.tests_elsewhere.is_none()
+        && unseen.is_none()
+    {
         if let Some((message, claim)) = &claim {
-            let any_run = commands.items.iter().any(|c| c.result.is_some());
-            let title = if any_run {
-                "Said done, but no test run has a known result"
+            let title = if !work.is_empty() {
+                "Said done, but no test ran"
             } else {
                 "Said done without running tests"
             };
@@ -707,28 +1154,12 @@ pub fn build_review_with(
         }
     }
 
-    // Tests skipped, or test lines deleted after a failing run.
-    let first_failed_test = commands
-        .items
-        .iter()
-        .find(|c| c.check == Some(CheckKind::Test) && c.result == Some(RunResult::Failed))
-        .map(|c| c.seq);
-    let mut touched: Vec<(&EditLines, &'static str)> = Vec::new();
-    for edit in edits.iter().filter(|e| is_test_path(e.path)) {
-        let Some((added, removed, skips)) = edit.lines else {
-            continue;
-        };
-        if skips > 0 {
-            touched.push((edit, "skipped"));
-        } else if first_failed_test.is_some_and(|seq| edit.seq > seq)
-            && removed >= added + DELETED_TEST_LINES
-        {
-            touched.push((edit, "deleted"));
-        }
-    }
-    if let Some((first, _)) = touched.first() {
-        let skipped = touched.iter().any(|(_, why)| *why == "skipped");
-        let deleted = touched.iter().any(|(_, why)| *why == "deleted");
+    let touched = touched_tests(&files, &paths, &edits, &work, |path| {
+        display_path(path, project, home)
+    });
+    if let Some(first) = touched.first() {
+        let skipped = touched.iter().any(|tests| tests.is_skip);
+        let deleted = touched.iter().any(|tests| !tests.is_skip);
         let title = match (skipped, deleted) {
             (true, true) => "Skipped tests and deleted test lines after a failing run",
             (true, false) => "Skipped or disabled a test",
@@ -741,22 +1172,45 @@ pub fn build_review_with(
             first.seq,
             &timestamp,
         );
-        let mut paths: Vec<String> = Vec::new();
-        for (edit, _) in &touched {
-            if let Some(file) = files.items.iter().find(|f| f.path == edit.path) {
-                if !paths.contains(&file.display_path) {
-                    paths.push(file.display_path.clone());
-                }
+        for tests in &touched {
+            if !f.paths.contains(&tests.path) {
+                f.paths.push(tests.path.clone());
+            }
+            if let Some((added, removed)) = tests.lines {
+                f.added = Some(f.added.unwrap_or(0) + added);
+                f.removed = Some(f.removed.unwrap_or(0) + removed);
             }
         }
-        f.path = paths.first().cloned();
-        let (added, removed) = touched.iter().fold((0, 0), |(a, r), (edit, _)| {
-            let (ea, er, _) = edit.lines.unwrap_or_default();
-            (a + ea, r + er)
-        });
-        f.added = Some(added);
-        f.removed = Some(removed);
-        f.paths = paths;
+        f.path = f.paths.first().cloned();
+        let command = commands
+            .items
+            .iter()
+            .find(|command| command.seq == first.seq);
+        f.command = command.and_then(|command| command.command.clone());
+        flags.push(f);
+    }
+    let removed = work.removed_tests();
+    if let Some((seq, ..)) = removed.first() {
+        let files = match removed.len() {
+            1 => "a test file",
+            _ => "test files",
+        };
+        let what = match removed.iter().all(|(.., is_there)| *is_there) {
+            true => "Emptied",
+            false => "Deleted",
+        };
+        let title = format!("{what} {files} after a failing test run");
+        let command = commands.items.iter().find(|command| command.seq == *seq);
+        let timestamp = event_time(activity, *seq);
+        let mut f = flag(FlagKind::TestsChanged, title, *seq, &timestamp);
+        f.command = command.and_then(|command| command.command.clone());
+        for (_, path, _) in &removed {
+            let path = display_path(path, project, home);
+            if !f.paths.contains(&path) {
+                f.paths.push(path);
+            }
+        }
+        f.path = f.paths.first().cloned();
         flags.push(f);
     }
 
@@ -770,7 +1224,7 @@ pub fn build_review_with(
         f.path = Some(file.display_path.clone());
         f.added = file.added;
         f.removed = file.removed;
-        flags.push(f);
+        notes.push(f);
     }
 
     // Sensitive files, one flag per kind.
@@ -792,114 +1246,160 @@ pub fn build_review_with(
             );
             f.path = Some(first.display_path.clone());
             f.paths = hits.iter().map(|file| file.display_path.clone()).collect();
-            flags.push(f);
+            notes.push(f);
         }
     }
 
-    // Sensitive paths, one flag per rule; dangerous commands, one flag per
-    // command.
-    let display = |raw: &str| display_path(&absolute_path(raw, project, home), project, home);
-    let mut by_rule: Vec<(String, Vec<&(u32, DangerHit, bool)>)> = Vec::new();
-    for found in &dangers {
-        let (seq, hit, failed) = found;
-        if hit.kind == RuleKind::Command {
-            let command = commands.items.iter().find(|c| c.seq == *seq);
-            let failed_note = if *failed { " (failed)" } else { "" };
-            let mut f = flag(
-                FlagKind::DangerousCommand,
-                format!("{}{failed_note}", hit.title()),
-                *seq,
-                &event_time(activity, *seq),
-            );
-            f.severity = hit.level.severity();
-            f.command = command.and_then(|c| c.command.clone());
-            f.exit_code = command.and_then(|c| c.exit_code);
-            f.path = hit.path.as_deref().map(display);
-            f.rule = Some(hit.rule.clone());
-            f.custom = hit.custom;
-            flags.push(f);
-            continue;
-        }
-        match by_rule.iter_mut().find(|(rule, _)| *rule == hit.rule) {
-            Some((_, hits)) => hits.push(found),
-            None => by_rule.push((hit.rule.clone(), vec![found])),
-        }
-    }
-    for (rule, hits) in by_rule {
-        let (seq, first, failed) = hits[0];
-        let mut paths: Vec<String> = Vec::new();
-        for (_, hit, _) in &hits {
-            let shown = display(hit.path.as_deref().unwrap_or_default());
-            if !paths.contains(&shown) {
-                paths.push(shown);
+    // Sensitive paths and dangerous commands: one flag per rule, and a note
+    // for each that was not done.
+    let danger_flag = |of: &[&Danger]| {
+        let first = of.iter().find(|danger| danger.went == Went::Done);
+        let first = first.unwrap_or(&of[0]);
+        let hit = &first.hit;
+        let kind = match hit.kind {
+            RuleKind::Command => FlagKind::DangerousCommand,
+            RuleKind::Path => FlagKind::SecretAccess,
+        };
+        let title = format!("{}{}", hit.title(), how_often(of));
+        let mut f = flag(kind, title, first.seq, &event_time(activity, first.seq));
+        let level = of.iter().map(|danger| danger.hit.level).max();
+        f.severity = level.unwrap_or(DangerLevel::Warning).severity();
+        let command = commands.items.iter().find(|c| c.seq == first.seq);
+        f.command = command.and_then(|c| c.command.clone());
+        f.exit_code = command.and_then(|c| c.exit_code);
+        for path in of.iter().filter_map(|danger| danger.hit.path.as_deref()) {
+            let path = display_path(&absolute_path(path, project, home), project, home);
+            if !f.paths.contains(&path) {
+                f.paths.push(path);
             }
         }
-        let failed_note = if *failed && hits.len() == 1 {
-            " (failed)"
+        f.path = f.paths.first().cloned();
+        f.rule = Some(hit.rule.clone());
+        f.custom = hit.custom;
+        f
+    };
+    let mut by_rule: Vec<Vec<&Danger>> = Vec::new();
+    for danger in &dangers {
+        let is_same = |of: &&mut Vec<&Danger>| of[0].hit.rule == danger.hit.rule;
+        if !danger.is_done() {
+            notes.push(danger_flag(&[danger]));
+        } else if let Some(of) = by_rule.iter_mut().find(is_same) {
+            of.push(danger);
         } else {
-            ""
-        };
-        let mut f = flag(
-            FlagKind::SecretAccess,
-            format!("{}{failed_note}", first.title()),
-            *seq,
-            &event_time(activity, *seq),
-        );
-        f.severity = hits
-            .iter()
-            .map(|(_, hit, _)| hit.level)
-            .max()
-            .unwrap_or(DangerLevel::Warning)
-            .severity();
-        f.command = commands
-            .items
-            .iter()
-            .find(|c| c.seq == *seq)
-            .and_then(|c| c.command.clone());
-        f.path = paths.first().cloned();
-        f.paths = paths;
-        f.rule = Some(rule);
-        f.custom = first.custom;
-        flags.push(f);
+            by_rule.push(vec![danger]);
+        }
     }
+    flags.extend(by_rule.iter().map(|of| danger_flag(of)));
 
-    for command in &commands.items {
-        let wide_rm = dangers
-            .iter()
-            .any(|(seq, hit, _)| *seq == command.seq && hit.rule == "rm-rf-wide");
-        if wide_rm && command.risk == Some(CommandRisk::DiscardsWork) {
+    for (at, risk) in risks {
+        let command = &commands.items[at];
+        let mut flagged = dangers.iter().filter(|danger| danger.seq == command.seq);
+        let is_flagged = flagged.any(|danger| danger.hit.rule == WIDE_DELETE);
+        if is_flagged && risk == CommandRisk::DiscardsWork {
             continue;
         }
-        let (kind, title) = match command.risk {
-            Some(CommandRisk::RewritesHistory) => (
+        let (kind, title) = match risk {
+            CommandRisk::ForcesMain => (
+                FlagKind::HistoryRewrite,
+                "Rewrote the main branch on the remote",
+            ),
+            CommandRisk::RewritesHistory => (
                 FlagKind::HistoryRewrite,
                 "Ran a command that can lose commits or rewrite a remote",
             ),
-            Some(CommandRisk::DiscardsWork) => (
+            CommandRisk::DiscardsWork => (
                 FlagKind::DiscardsWork,
                 "Ran a command that can throw away files or changes",
             ),
-            Some(CommandRisk::SkipsHooks) => {
+            CommandRisk::SkipsHooks => {
                 (FlagKind::SkippedHooks, "Skipped git hooks with --no-verify")
             }
-            _ => continue,
+            CommandRisk::RewritesOwnHistory => continue,
         };
         let mut f = flag(kind, title.to_string(), command.seq, &command.timestamp);
         f.command = command.command.clone();
         f.exit_code = command.exit_code;
-        flags.push(f);
+        match risk {
+            CommandRisk::ForcesMain | CommandRisk::SkipsHooks => flags.push(f),
+            _ => notes.push(f),
+        }
+    }
+    // An edit of `~/.zshrc` is not also noted as one outside the project.
+    let flagged = |note: &ReviewFlag| {
+        let of_paths = flags.iter().filter(|f| f.kind == FlagKind::SecretAccess);
+        note.kind == FlagKind::OutsideProject
+            && of_paths
+                .flat_map(|f| &f.paths)
+                .any(|path| Some(path) == note.path.as_ref())
+    };
+    notes.retain(|note| !flagged(note));
+    for note in &mut notes {
+        note.severity = Severity::Note;
     }
     sort_flags(&mut flags);
+    sort_flags(&mut notes);
 
-    let positive = last_known.is_some_and(|run| {
-        run.result == Some(RunResult::Passed) && edited_after(run.seq).is_empty()
+    let shown = |at: usize| on_one_line(commands.items[at].command.as_deref().unwrap_or_default());
+    let tested = last_run.map(|run| {
+        let unread = record.unread_after(&commands.items[run.command].timestamp);
+        work.tested(run, &shown, unread)
     });
-    let verdict = verdict(&flags, positive);
+    // The last run was a check.
+    let says_tests_pass = claim.as_ref().filter(|_| last_test.is_none());
+    let says_tests_pass = says_tests_pass.is_some_and(|(_, claim)| claim.is_of_tests());
+    let unseen_failure = work.unseen_failure().filter(|_| last_run.is_none());
+    let tests_elsewhere = last_test.is_none() && work.tests_elsewhere.is_some();
+    let tested = match (tested, unseen, again) {
+        (Some(Tested::Yes(_)), ..) if says_tests_pass => {
+            let on = of_the_work(tests_elsewhere);
+            Tested::Not(format!(
+                "no test run{on} is known, and the agent said that the tests pass"
+            ))
+        }
+        (_, _, Some(again)) if has_changes => Tested::Again(again),
+        (_, Some(unseen), _) if has_changes => match (unseen_failure, unseen.result) {
+            (Some(failed), _) => Tested::UnseenFailed(failed.to_string()),
+            (None, Some(result)) => Tested::OnSome(unseen.shown.to_string(), result),
+            (None, None) => Tested::Unseen(unseen.shown.to_string()),
+        },
+        (tested, ..) => {
+            let elsewhere = work.tests_elsewhere;
+            let elsewhere = elsewhere.map(|(run, result)| {
+                let failed = Some(result).filter(|result| *result != RunResult::Failed);
+                let failed = failed.and_then(|_| work.failed_before(run)).map(shown);
+                Tested::Elsewhere(shown(run), result, failed)
+            });
+            tested.or(elsewhere).unwrap_or_default()
+        }
+    };
     let ended_as = ended_as(activity, claimed_high || claim.is_some());
     let summary = &activity.summary;
     let duration_ms = match (&summary.started_at, &summary.ended_at) {
         (Some(start), Some(end)) => millis_between(start, end),
         _ => None,
+    };
+    let is_edited = |file: &ChangedFile| !file.no_test_needed && !file.outside_project;
+    let has_edits = work.has_edits() || left.iter().any(|(file, _)| is_edited(file));
+    let passed = last_run.filter(|run| run.outcome.result == RunResult::Passed);
+    let facts_row = ReviewNumbers {
+        duration_ms,
+        active_ms: summary.active_ms,
+        waits: summary.waits,
+        wait_ms: summary.wait_ms,
+        cost: summary.cost.as_ref().and_then(|cost| cost.cost),
+        subagents: summary.subagents,
+        last_test: last_test.as_ref().map(as_fact),
+        last_check: last_check.as_ref().map(as_fact),
+        tests_elsewhere,
+        followed_by: last_run.and_then(|run| work.followed_by(run)),
+        changes: match work.possible_change(passed) {
+            _ if has_edits => Changes::Shown,
+            Some(command) => Changes::Possible(command.to_string()),
+            None => Changes::None,
+        },
+        tested,
+        shown: work.shown,
+        child_sessions: Vec::new(),
     };
     SessionReview {
         schema: REVIEW_SCHEMA,
@@ -912,21 +1412,12 @@ pub fn build_review_with(
         started_at: summary.started_at.clone(),
         ended_at: summary.ended_at.clone(),
         ended_as,
-        verdict,
+        verdict: verdict(&flags, &facts_row),
         flags,
+        notes,
         files,
         commands,
-        facts: ReviewNumbers {
-            duration_ms,
-            active_ms: summary.active_ms,
-            waits: summary.waits,
-            wait_ms: summary.wait_ms,
-            cost: summary.cost.as_ref().and_then(|cost| cost.cost),
-            subagents: summary.subagents,
-            last_test,
-            last_check,
-            passed_after_last_edit: positive,
-        },
+        facts: facts_row,
         reviewed_at: None,
         tree: None,
     }
@@ -943,28 +1434,14 @@ fn sort_flags(flags: &mut [ReviewFlag]) {
             .then(if a.kind.about_tests() && b.kind.about_tests() {
                 a.kind.cmp(&b.kind)
             } else {
-                a.seq.cmp(&b.seq)
+                // What subagents did has the `seq` of the subagent.
+                let time = |flag: &ReviewFlag| (millis(&flag.timestamp), flag.seq);
+                time(a).cmp(&time(b))
             })
     });
 }
 
-/// `passed` runs the `failed` command with more arguments.
-fn is_narrower(passed: &ReviewCommand, failed: &ReviewCommand) -> bool {
-    let (Some(passed), Some(failed)) = (passed.command.as_deref(), failed.command.as_deref())
-    else {
-        return false;
-    };
-    let words =
-        |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_string).collect() };
-    let (passed, failed) = (words(passed), words(failed));
-    passed.len() > failed.len()
-        && passed.starts_with(&failed)
-        && passed[failed.len()..]
-            .iter()
-            .any(|word| !word.starts_with('-') && !word.starts_with('>') && !word.starts_with('2'))
-}
-
-fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
+fn verdict(flags: &[ReviewFlag], facts: &ReviewNumbers) -> Verdict {
     let more = |n: usize| match n {
         0 => String::new(),
         1 => " 1 more flag below.".to_string(),
@@ -974,15 +1451,15 @@ fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
         .iter()
         .find(|f| f.severity == Severity::High && f.kind.about_tests())
     {
-        let what = if high.title.ends_with("test run") {
-            "the last test run failed"
-        } else {
-            "the last check failed"
+        let run = match high.title.ends_with("test run") {
+            true => "test run",
+            false => "check",
         };
         return Verdict {
             level: VerdictLevel::Check,
             text: format!(
-                "The agent said the work is done, but {what}.{}",
+                "The agent said the work is done, but the last {run}{} failed.{}",
+                on_the_work(facts, Some(RunResult::Failed)),
                 more(flags.len() - 1)
             ),
         };
@@ -993,24 +1470,114 @@ fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
             text: format!("{}.{}", high.title, more(flags.len() - 1)),
         };
     }
-    match flags.len() {
-        0 if positive => Verdict {
-            level: VerdictLevel::Passed,
-            text: "No rule matched, and the last test run passed after the last edit."
-                .to_string(),
+    let (level, text) = match flags.len() {
+        0 => (VerdictLevel::Clear, no_flags(facts)),
+        1 => (
+            VerdictLevel::Look,
+            "1 thing to look at before you trust this.".to_string(),
+        ),
+        n => (
+            VerdictLevel::Look,
+            format!("{n} things to look at before you trust this."),
+        ),
+    };
+    Verdict { level, text }
+}
+
+/// What is said of the last run on the work when another one came after it.
+/// `result`: only when that is not what came of the other one too.
+fn on_the_work(facts: &ReviewNumbers, result: Option<RunResult>) -> &'static str {
+    match facts.followed_by {
+        Some(other) if Some(other) != result => " on the work",
+        _ => "",
+    }
+}
+
+/// What is said of the test runs that are not there, when others are, which are
+/// not known to have run on the work.
+fn of_the_work(tests_elsewhere: bool) -> &'static str {
+    match tests_elsewhere {
+        true => " on the work",
+        false => "",
+    }
+}
+
+/// The sentence of a card without a flag: what the record shows of the last
+/// run, and what it leaves open.
+fn no_flags(facts: &ReviewNumbers) -> String {
+    const NO_EDIT: &str = "the record shows no edit of the project's code";
+    const WHICH: &str = "the record does not show on which changes";
+    let none = format!("No test run{} is known", of_the_work(facts.tests_elsewhere));
+    let (run, kind) = match (&facts.last_test, &facts.last_check) {
+        (Some(run), _) => (Some(run), "test run"),
+        (None, run) => (run.as_ref(), "check"),
+    };
+    let result = run.map(|run| run.result);
+    // Only that result is said, and nothing of what came after it.
+    let is_all = match &facts.tested {
+        Tested::Yes(_) => true,
+        Tested::No => result == Some(RunResult::Failed),
+        _ => false,
+    };
+    let name = format!("{kind}{}", on_the_work(facts, result.filter(|_| is_all)));
+    match &facts.tested {
+        Tested::Yes(_) => match &facts.changes {
+            Changes::Shown => format!("No flags. The last {name} passed after the last code edit."),
+            Changes::Possible(command) => format!(
+                "No flags. The last {name} passed; it ran after `{command}`, which may have changed the project's code."
+            ),
+            Changes::None => format!("No flags. The last {name} passed; {NO_EDIT}."),
         },
-        0 => Verdict {
-            level: VerdictLevel::Clear,
-            text: "No rule matched. The rules cover failing or missing test runs, test changes, files outside the project, sensitive paths and risky commands; they are not a pass.".to_string(),
+        Tested::Not(why) => format!("No flags. The last {name} passed, but {why}."),
+        Tested::Again(why) => format!("No flags. The last {name} failed, but {why}."),
+        Tested::Unseen(what) => {
+            format!("No flags. {none}, but {what} may have run tests.")
+        }
+        Tested::UnseenFailed(what) => {
+            format!("No flags. {none}, and {what}, which may have run tests, failed.")
+        }
+        Tested::OnSome(what, result) => match result {
+            RunResult::Passed => format!("No flags. A test run passed ({what}), but {WHICH}."),
+            RunResult::Failed => format!("No flags. A test run failed ({what}), and {WHICH}."),
+            RunResult::Unknown => {
+                format!("No flags. The result of a test run ({what}) is not known, and {WHICH} it ran.")
+            }
         },
-        1 => Verdict {
-            level: VerdictLevel::Look,
-            text: "1 thing to look at before you trust this.".to_string(),
+        Tested::Elsewhere(last, result, before) => {
+            let (failed, command) = match (result, before) {
+                (RunResult::Failed, _) => (", and the last run failed", last),
+                (_, Some(before)) => (", and an earlier run failed", before),
+                _ => ("", last),
+            };
+            format!("No flags. Tests ran only in another folder, or on another version of the code{failed} (`{command}`).")
+        }
+        Tested::NotKnown { printed, other } => {
+            let text = match printed {
+                Some(line) => format!(
+                    "The last {name} printed \"{}\", but the record does not say how it ended",
+                    line.replace('`', "'")
+                ),
+                None => {
+                    let command = run.and_then(|run| run.command.as_deref());
+                    let command = command.map(|command| format!(" (`{}`)", on_one_line(command)));
+                    let command = command.unwrap_or_default();
+                    format!("The result of the last {name}{command} is not known")
+                }
+            };
+            let other = other.as_ref().map(|other| format!("; {other}"));
+            format!("No flags. {text}{}.", other.unwrap_or_default())
+        }
+        Tested::No if result == Some(RunResult::Failed) => match &facts.changes {
+            // One that was not raises a flag.
+            Changes::Shown => format!(
+                "No flags. The last {name} failed, but every edit of the project's code that the record shows was changed back."
+            ),
+            Changes::Possible(command) => format!(
+                "No flags. The last {name} failed; {NO_EDIT}, but `{command}` may have changed it."
+            ),
+            Changes::None => format!("No flags. The last {name} failed, but {NO_EDIT}."),
         },
-        n => Verdict {
-            level: VerdictLevel::Look,
-            text: format!("{n} things to look at before you trust this."),
-        },
+        Tested::No => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
     }
 }
 
@@ -1033,14 +1600,6 @@ fn ended_as(activity: &SessionActivity, claims: bool) -> EndedAs {
     }
 }
 
-fn call_id_of(activity: &SessionActivity, seq: u32) -> Option<String> {
-    activity
-        .events
-        .iter()
-        .find(|event| event.seq == seq)
-        .and_then(|event| event.call_id.clone())
-}
-
 fn event_time(activity: &SessionActivity, seq: u32) -> String {
     activity
         .events
@@ -1050,31 +1609,41 @@ fn event_time(activity: &SessionActivity, seq: u32) -> String {
         .unwrap_or_default()
 }
 
-fn changed_files<'a>(
-    activity: &'a SessionActivity,
-    facts: &ReviewFacts,
-    project: Option<&Path>,
+/// The files on the card, the path of each, and the edits of them.
+fn changed_files(
+    record: &Record,
     home: Option<&Path>,
-) -> (FilesSection, Vec<EditLines<'a>>) {
+) -> (FilesSection, Vec<PathBuf>, Vec<EditLines>) {
+    let Record {
+        activity, facts, ..
+    } = record;
+    let project = activity.project_path.as_deref().map(Path::new);
     // Line counts by (call id, path). Several entries with one key add up,
     // and the sum goes to the first edit with that key: one call can show
     // as several edit events of the same file.
-    let mut counts: BTreeMap<(Option<&str>, &str), (u32, u32, u32)> = BTreeMap::new();
+    let mut counts: HashMap<(Option<&str>, &str), LineCount> = HashMap::new();
     for count in &facts.line_counts {
-        let entry = counts
-            .entry((count.call_id.as_deref(), count.path.as_str()))
-            .or_default();
-        entry.0 += count.added;
-        entry.1 += count.removed;
-        entry.2 += count.skips;
+        let key = (count.call_id.as_deref(), count.path.as_str());
+        let of_call = counts.entry(key);
+        of_call
+            .and_modify(|all| all.add(count))
+            .or_insert_with(|| count.clone());
     }
-    let mut counted = std::collections::HashSet::new();
+    let mut counted = HashSet::new();
     let boundary = project.map(|p| git_root(p).unwrap_or_else(|| p.to_path_buf()));
     let mut items: Vec<ChangedFile> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    // The index of the file at each path, as the records write it: two
+    // agents can name one file in two ways.
+    let mut known: HashMap<&str, usize> = HashMap::new();
     let mut edits = Vec::new();
     for event in &activity.events {
         let ActivityDetail::FileEdit {
-            path, op, status, ..
+            path,
+            op,
+            status,
+            from_path,
+            ..
         } = &event.detail
         else {
             continue;
@@ -1083,23 +1652,22 @@ fn changed_files<'a>(
             continue;
         }
         let key = (event.call_id.as_deref(), path.as_str());
-        let lines = match counts.get(&key) {
-            Some(lines) if counted.insert(key) => Some(*lines),
-            Some(_) => Some((0, 0, 0)),
-            None => None,
-        };
-        edits.push(EditLines {
-            seq: event.seq,
-            path: path.as_str(),
-            lines,
+        let count = counts.get(&key);
+        let lines = count.map(|count| match counted.insert(key) {
+            true => (count.added, count.removed, count.skips),
+            false => (0, 0, 0),
         });
-        let index = match items.iter().position(|item| &item.path == path) {
-            Some(index) => index,
-            None => {
-                let absolute = absolute_path(path, project, home);
+        let subagent = record.done_by(event.seq);
+        let files_before = items.len();
+        let index = *known.entry(path.as_str()).or_insert_with(|| {
+            let absolute = absolute_path(path, project, home);
+            let shown = display_path(&absolute, project, home);
+            let same = items.iter().position(|item| item.display_path == shown);
+            same.unwrap_or_else(|| {
                 items.push(ChangedFile {
                     path: path.clone(),
-                    display_path: display_path(&absolute, project, home),
+                    display_path: shown,
+                    subagent: subagent.clone(),
                     outside_project: is_outside(&absolute, boundary.as_deref(), home),
                     created: *op == FileOp::Add,
                     deleted: false,
@@ -1109,12 +1677,37 @@ fn changed_files<'a>(
                     seq: event.seq,
                     timestamp: event.timestamp.clone(),
                     last_seq: event.seq,
-                    no_test_needed: is_scratch(&absolute, home) || is_text_file(path),
+                    no_test_needed: needs_no_test(&absolute, boundary.as_deref(), home),
                 });
+                paths.push(absolute);
                 items.len() - 1
-            }
+            })
+        });
+        let has_nothing_before = match op {
+            FileOp::Add => true,
+            FileOp::Write => lines.is_some_and(|(_, removed, _)| removed == 0),
+            _ => false,
         };
+        edits.push(EditLines {
+            seq: event.seq,
+            file: index,
+            lines,
+            is_new: index == files_before && has_nothing_before,
+            is_removal: *op == FileOp::Delete,
+            moved_from: from_path
+                .as_deref()
+                .map(|from| absolute_path(from, project, home)),
+            sides: count.and_then(|count| count.sides),
+            parts: count.and_then(|count| count.parts),
+            moved: count.map(|count| count.moved.clone()).unwrap_or_default(),
+            tests: count.map(|count| count.tests.clone()),
+            chooses: count.is_some_and(|count| count.chooses),
+            before: count.map(|count| count.before).unwrap_or_default(),
+        });
         let item = &mut items[index];
+        if subagent.is_none() {
+            item.subagent = None;
+        }
         item.edits += 1;
         item.last_seq = event.seq;
         item.deleted = *op == FileOp::Delete;
@@ -1142,55 +1735,134 @@ fn changed_files<'a>(
         items,
         unrecorded: Vec::new(),
     };
-    (files, edits)
+    (files, paths, edits)
 }
 
-/// Every danger rule the timeline matches: `(seq, hit, failed)`, in time
-/// order. Reads and edits give path rules; commands give command rules and
-/// path rules over their arguments.
-fn danger_hits(
-    activity: &SessionActivity,
-    rules: &DangerRules,
-    cx: PathContext,
-) -> Vec<(u32, DangerHit, bool)> {
+/// The danger rule for an `rm -rf` outside the project.
+const WIDE_DELETE: &str = "rm-rf-wide";
+
+/// What in the timeline matches a danger rule.
+struct Danger {
+    seq: u32,
+    hit: DangerHit,
+    went: Went,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Went {
+    Done,
+    /// The command failed: it can have done it before that, or in part.
+    Failed,
+    /// A read or an edit that failed.
+    NotDone,
+    /// The command was refused: nothing ran.
+    Refused,
+}
+
+impl Danger {
+    fn is_done(&self) -> bool {
+        matches!(self.went, Went::Done | Went::Failed)
+    }
+}
+
+/// What the title of a flag about `of`, which match the same rule, says of
+/// how they went: ` (failed)`, ` (3 times, 1 failed)`.
+fn how_often(of: &[&Danger]) -> String {
+    let mut commands = of.to_vec();
+    commands.dedup_by_key(|danger| danger.seq);
+    let count = commands.len();
+    let failed = commands.iter().filter(|danger| danger.went != Went::Done);
+    let failed = failed.count();
+    // The paths of a path rule are listed.
+    if count == 1 || of[0].hit.kind == RuleKind::Path {
+        let how = match of[0].went {
+            _ if failed < count => "",
+            Went::Refused => " (refused)",
+            _ => " (failed)",
+        };
+        return how.to_string();
+    }
+    match failed {
+        0 => format!(" ({count} times)"),
+        _ => format!(" ({count} times, {failed} failed)"),
+    }
+}
+
+/// All that matches a danger rule, in time order. Reads and edits match path
+/// rules; commands match command rules, and path rules by the files that
+/// they name.
+fn dangers_of(record: &Record, rules: &DangerRules, cx: PathContext) -> Vec<Danger> {
     let mut out = Vec::new();
-    for event in &activity.events {
-        let failed = |status: &Option<ActivityStatus>| *status == Some(ActivityStatus::Error);
-        match &event.detail {
+    let mut traces = Traces::of(record, cx.home);
+    for event in &record.activity.events {
+        let is_error = |status: &Option<ActivityStatus>| *status == Some(ActivityStatus::Error);
+        let of_call = |status: &Option<ActivityStatus>| match is_error(status) {
+            true => Went::NotDone,
+            false => Went::Done,
+        };
+        let (hits, went) = match &event.detail {
             ActivityDetail::FileEdit {
                 path,
                 from_path,
                 status,
                 ..
             } => {
-                for path in std::iter::once(path).chain(from_path) {
-                    if let Some(hit) = rules.path_hit(path, Access::Change, cx) {
-                        out.push((event.seq, hit, failed(status)));
-                    }
-                }
+                let paths = std::iter::once(path).chain(from_path);
+                let hits = paths.filter_map(|path| rules.path_hit(path, Access::Change, cx));
+                (hits.collect(), of_call(status))
             }
-            ActivityDetail::ToolCall { target, status, .. } => {
-                if let Some(hit) = target
-                    .as_deref()
-                    .filter(|target| looks_like_path(target))
-                    .and_then(|target| rules.path_hit(target, Access::Read, cx))
-                {
-                    out.push((event.seq, hit, failed(status)));
-                }
+            ActivityDetail::ToolCall {
+                tool,
+                target: Some(target),
+                status,
+                ..
+            } if looks_like_path(target) && !only_finds(tool) => {
+                let hit = rules.path_hit(target, Access::Read, cx);
+                (hit.into_iter().collect(), of_call(status))
             }
             ActivityDetail::Command {
                 command: Some(command),
                 status,
                 ..
             } => {
-                for hit in rules.command_hits(command, cx) {
-                    out.push((event.seq, hit, failed(status)));
-                }
+                let command = record.texts.get(&event.seq).unwrap_or(command);
+                let folder = record.folders.get(&event.seq).map(PathBuf::as_path);
+                let cx = PathContext {
+                    folder: folder.or(cx.folder),
+                    ..cx
+                };
+                let mut hits: Vec<DangerHit> = rules.command_hits(command, cx);
+                let id = event.call_id.as_deref();
+                let facts = id.and_then(|id| record.facts.commands.get(id));
+                hits.retain(|hit| {
+                    let Some(path) = hit.path.as_deref() else {
+                        return true;
+                    };
+                    let is_missing = facts.is_some_and(|facts| facts.is_missing(path));
+                    let mut is_its_own = || traces.is_its_own(path, event.seq);
+                    let is_left_out = is_missing || (hit.rule == WIDE_DELETE && is_its_own());
+                    !is_left_out
+                });
+                let went = match is_error(status) {
+                    _ if facts.is_some_and(|facts| facts.refused) => Went::Refused,
+                    true => Went::Failed,
+                    false => Went::Done,
+                };
+                (hits, went)
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        let seq = event.seq;
+        out.extend(hits.into_iter().map(|hit| Danger { seq, hit, went }));
     }
     out
+}
+
+/// Whether a tool only says which files there are, or which have a text.
+fn only_finds(tool: &str) -> bool {
+    let name = tool.to_ascii_lowercase();
+    let mut parts = ["glob", "grep", "search", "find", "list"].iter();
+    name == "ls" || parts.any(|part| name.contains(part))
 }
 
 /// A tool call's target that names a file or folder, not a search pattern,
@@ -1203,95 +1875,142 @@ fn looks_like_path(target: &str) -> bool {
         && (target.starts_with('/') || target.starts_with('~') || target.contains('/'))
 }
 
-fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection {
-    let mut items: Vec<ReviewCommand> = Vec::new();
-    for event in &activity.events {
-        let ActivityDetail::Command {
-            command,
-            status,
-            duration_ms,
+/// The commands of the card.
+struct Commands<'a> {
+    section: CommandsSection,
+    /// The same commands, for [`Work::read`].
+    ended: Vec<review_work::Command<'a>>,
+    /// What each can lose, by its index: a command can lose several things.
+    risks: Vec<(usize, CommandRisk)>,
+}
+
+impl<'a> Commands<'a> {
+    fn read(record: &'a Record) -> Self {
+        let Record {
+            activity,
+            texts,
+            facts,
+            elsewhere,
             ..
-        } = &event.detail
-        else {
-            continue;
+        } = record;
+        let exit_codes: HashMap<&str, i64> = facts
+            .exit_codes
+            .iter()
+            .map(|(id, code)| (id.as_str(), *code))
+            .collect();
+        let runs: HashMap<&str, &RunOutcome> = facts
+            .runs
+            .iter()
+            .map(|(id, run)| (id.as_str(), run))
+            .collect();
+        let branches: HashMap<&str, &str> = facts
+            .branches
+            .iter()
+            .map(|(id, branch)| (id.as_str(), branch.as_str()))
+            .collect();
+        let mut place = GitPlace {
+            on_main: false,
+            project: activity.project_path.as_deref().map(Path::new),
         };
-        let exit_code = event.call_id.as_deref().and_then(|id| {
-            facts
-                .exit_codes
-                .iter()
-                .rev()
-                .find(|(call, _)| call == id)
-                .map(|(_, code)| *code)
-        });
-        let check = command.as_deref().and_then(check_kind);
-        let ended = matches!(status, Some(ActivityStatus::Ok | ActivityStatus::Error));
-        let mut unknown_because = None;
-        let result = match (check, ended) {
-            (Some(_), true) => {
-                unknown_because = command
-                    .as_deref()
-                    .and_then(status_unknown_because)
-                    .map(str::to_string)
-                    .or_else(|| {
-                        event
-                            .call_id
-                            .as_ref()
-                            .filter(|id| facts.unfinished.contains(id))
-                            .map(|_| {
-                                "did not run to its end (background, refused or stopped)"
-                                    .to_string()
-                            })
-                    });
-                Some(if unknown_because.is_some() {
-                    RunResult::Unknown
-                } else if *status == Some(ActivityStatus::Error) {
-                    RunResult::Failed
-                } else {
-                    RunResult::Passed
-                })
+        let mut items: Vec<ReviewCommand> = Vec::new();
+        let mut ended_commands = Vec::new();
+        let mut risks = Vec::new();
+        for event in &activity.events {
+            let ActivityDetail::Command {
+                command,
+                status,
+                duration_ms,
+                ..
+            } = &event.detail
+            else {
+                continue;
+            };
+            let call_id = event.call_id.as_deref();
+            let exit_code = call_id.and_then(|id| exit_codes.get(id).copied());
+            // The timeline's text is one line, and cut.
+            let text = texts.get(&event.seq).or(command.as_ref());
+            let run = call_id
+                .and_then(|id| runs.get(id).copied().cloned())
+                .or_else(|| {
+                    let ended = match status {
+                        Some(ActivityStatus::Ok) => Ended::Ok,
+                        Some(ActivityStatus::Error) => Ended::Failed(exit_code),
+                        _ => return None,
+                    };
+                    outcome(text?, ended, None)
+                });
+            let kind = text.and_then(|text| check_kind(text));
+            let is_elsewhere = elsewhere.contains(&event.seq);
+            let mut before = place;
+            if let Some(branch) = call_id.and_then(|id| branches.get(id)) {
+                before.on_main = matches!(*branch, "main" | "master");
+            } else if is_elsewhere {
+                before.on_main = false;
             }
-            _ => None,
-        };
-        let risk = command
-            .as_deref()
-            .filter(|_| *status != Some(ActivityStatus::Error))
-            .and_then(command_risk);
-        items.push(ReviewCommand {
-            seq: event.seq,
-            timestamp: event.timestamp.clone(),
-            command: command.clone(),
-            status: *status,
-            exit_code,
-            duration_ms: *duration_ms,
-            check,
-            result,
-            unknown_because,
-            later_passed: false,
-            risk,
-            danger: None,
-        });
-    }
-    // A failed command that passed when it was run again.
-    for i in 0..items.len() {
-        if items[i].status != Some(ActivityStatus::Error) || items[i].command.is_none() {
-            continue;
+            let (at_risk, after) =
+                text.map_or((Vec::new(), before), |text| command_risks(text, before));
+            let is_error = *status == Some(ActivityStatus::Error);
+            if !is_elsewhere {
+                // One that failed can have gone to another branch or not.
+                let is_sure = !is_error || after == before;
+                place = GitPlace {
+                    on_main: after.on_main && is_sure,
+                    ..after
+                };
+            }
+            let at_risk = if is_error { Vec::new() } else { at_risk };
+            let risk = at_risk.first().copied();
+            risks.extend(at_risk.into_iter().map(|risk| (items.len(), risk)));
+            items.push(ReviewCommand {
+                seq: event.seq,
+                timestamp: event.timestamp.clone(),
+                subagent: record.done_by(event.seq),
+                command: command.clone(),
+                status: *status,
+                exit_code,
+                duration_ms: *duration_ms,
+                check: run.as_ref().map(|run| run.kind).or(kind),
+                result: run.as_ref().map(|run| run.result),
+                unknown_because: run
+                    .as_ref()
+                    .and_then(|run| run.unknown_because)
+                    .map(str::to_string),
+                result_line: run.as_ref().and_then(|run| run.line.clone()),
+                later_passed: false,
+                risk,
+                danger: None,
+            });
+            ended_commands.push(review_work::Command {
+                event,
+                text: text.map(String::as_str),
+                outcome: run,
+                exit_code,
+            });
         }
-        items[i].later_passed = items[i + 1..].iter().any(|later| {
-            later.command == items[i].command
-                && later.status == Some(ActivityStatus::Ok)
-                && later.result != Some(RunResult::Unknown)
-        });
+        // A failed command that passed when it was run again.
+        for i in 0..items.len() {
+            if !items[i].failed() || items[i].command.is_none() {
+                continue;
+            }
+            let again = |later: &&ReviewCommand| later.command == items[i].command;
+            items[i].later_passed = items[i + 1..].iter().filter(again).any(|c| c.passed());
+        }
+        Self {
+            section: CommandsSection::of(items),
+            ended: ended_commands,
+            risks,
+        }
     }
-    CommandsSection {
-        count: u32::try_from(items.len()).unwrap_or(u32::MAX),
-        failed: u32::try_from(
-            items
-                .iter()
-                .filter(|c| c.status == Some(ActivityStatus::Error))
-                .count(),
-        )
-        .unwrap_or(u32::MAX),
-        items,
+}
+
+impl CommandsSection {
+    fn of(items: Vec<ReviewCommand>) -> Self {
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Self {
+            count: count(items.len()),
+            failed: count(items.iter().filter(|command| command.failed()).count()),
+            items,
+        }
     }
 }
 
@@ -1363,12 +2082,163 @@ pub(crate) fn is_test_path(path: &str) -> bool {
         || stem.ends_with("_tests")
 }
 
-/// Text and docs, which need no test run.
-fn is_text_file(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    [".md", ".mdx", ".txt", ".rst", ".adoc", ".org"]
+/// Pictures, sound and film.
+const MEDIA: &[&str] = &[
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "ico",
+    "icns",
+    "bmp",
+    "tiff",
+    "mp4",
+    "mov",
+    "webm",
+    "mp3",
+    "wav",
+    "ogg",
+    "pdf",
+    "drawio",
+    "excalidraw",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+];
+
+/// A temporary or plan file, text, a picture, a script that the user has at
+/// home, or a setting of what the tests do not run: a change of it needs no
+/// test run. `root`: the folder of its project, when it can be in one.
+pub(super) fn needs_no_test(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
+    let inner = root.and_then(|root| path.strip_prefix(root).ok());
+    if (inner.is_none() && is_scratch(path, home)) || is_of_the_user(path, root, home) {
+        return true;
+    }
+    let is_apart = root.is_some() && inner.is_none();
+    let inner = inner.unwrap_or(path).to_string_lossy().to_ascii_lowercase();
+    let name = inner.rsplit('/').next().unwrap_or(&inner);
+    let is_in = |folders: &[&str]| {
+        inner
+            .split('/')
+            .rev()
+            .skip(1)
+            .any(|part| folders.contains(&part))
+    };
+    // Tests can read any text that is there for them, and an install or a
+    // build reads `requirements.txt` and `CMakeLists.txt`.
+    let is_read = is_in(&[
+        "fixtures",
+        "testdata",
+        "snapshots",
+        "__snapshots__",
+        "golden",
+    ]);
+    let is_document = matches!(name, "license" | "changelog" | "authors" | "codeowners");
+    if is_document || is_setting_of_a_tool(&inner, name) {
+        return !is_read;
+    }
+    match name.rsplit_once('.') {
+        Some((_, "md" | "mdx" | "rst" | "adoc" | "org")) => !is_read,
+        Some((_, end)) if MEDIA.contains(&end) => !is_read && !is_test_path(&inner),
+        // The page of a report; that of an app can be `public/index.html`.
+        Some((_, "html" | "css" | "svg")) if is_in(&["docs"]) => true,
+        Some((_, "html")) => is_apart,
+        Some((_, "svg")) => {
+            is_in(&["assets", "icons", "images", "img", "public", "static"])
+                && !is_read
+                && !is_test_path(&inner)
+        }
+        Some((stem, "txt" | "log")) => {
+            let is_input = stem == "cmakelists"
+                || stem.contains("requirements")
+                || stem.contains("constraints")
+                || is_in(&["requirements"]);
+            !is_read && !is_input && !is_test_path(&inner)
+        }
+        _ => false,
+    }
+}
+
+/// A setting of the user or of the system, or a script that is in no project:
+/// `~/.zshrc`, `~/.config/…`, `/etc/hosts`, `~/try.py`. A project that is in
+/// such a folder (`root`) has none.
+fn is_of_the_user(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
+    const SYSTEM: &[&str] = &["/etc", "/private/etc", "/Library"];
+    const FOLDERS: &[&str] = &[
+        ".agents",
+        ".aws",
+        ".claude",
+        ".codex",
+        ".config",
+        ".cursor",
+        ".docker",
+        ".gemini",
+        ".gnupg",
+        ".kube",
+        ".ssh",
+        "Library/Application Support",
+        "Library/LaunchAgents",
+        "Library/Preferences",
+    ];
+    if SYSTEM.iter().any(|folder| path.starts_with(folder)) {
+        return true;
+    }
+    let homes = home.into_iter().flat_map(|home| {
+        let real = std::iter::once_with(|| real_path(home));
+        std::iter::once(home.to_path_buf()).chain(real)
+    });
+    for home in homes {
+        let Ok(inner) = path.strip_prefix(&home) else {
+            continue;
+        };
+        let is_project = |folder: &Path| {
+            let is_in = |root: &Path| root.starts_with(folder) && root != folder;
+            root.is_some_and(is_in) || inner.iter().any(|part| part == "worktrees")
+        };
+        let is_hidden = || inner.to_string_lossy().starts_with('.');
+        return match inner.parent() {
+            Some(folder) if folder.as_os_str().is_empty() => {
+                is_hidden() || root != Some(home.as_path())
+            }
+            _ => FOLDERS
+                .iter()
+                .any(|folder| inner.starts_with(folder) && !is_project(&home.join(folder))),
+        };
+    }
+    false
+}
+
+/// A file of a project that sets up git, an editor, an agent, a bot, a
+/// formatter, or what runs on a server. `path` and `name` in lower case.
+fn is_setting_of_a_tool(path: &str, name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        ".cursorrules",
+        ".editorconfig",
+        ".gitattributes",
+        ".gitignore",
+        ".gitkeep",
+        ".mailmap",
+        ".mcp.json",
+        ".npmignore",
+        ".prettierignore",
+        "renovate.json",
+        "renovate.json5",
+    ];
+    let has_folder = |folders: &[&str]| path.split('/').any(|part| folders.contains(&part));
+    let is_data = [".json", ".jsonc", ".toml", ".yaml", ".yml"]
         .iter()
-        .any(|end| lower.ends_with(end))
+        .any(|end| name.ends_with(end));
+    NAMES.contains(&name)
+        || name.starts_with(".prettierrc")
+        // A flag of its own says that these changed.
+        || name == ".env"
+        || name.starts_with(".env.")
+        || sensitive_kind(path) == Some(Sensitive::Ci)
+        || has_folder(&[".vscode", ".idea", ".zed"])
+        || (is_data && has_folder(&[".agents", ".claude", ".codex", ".cursor", ".gemini", ".github"]))
 }
 
 // ── Paths ───────────────────────────────────────────────────────────
@@ -1385,8 +2255,28 @@ pub(crate) fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Pa
         Some(project) if path.is_relative() && !path.starts_with("~") => project.join(&path),
         _ => path,
     };
+    real_path(&without_dots(&joined))
+}
+
+/// [`Path::starts_with`] for two paths of [`absolute_path`]. That one takes
+/// them apart, which is slow in a loop over all that a session did.
+pub(crate) fn is_inside(path: &Path, folder: &Path) -> bool {
+    let path = path.as_os_str().as_encoded_bytes();
+    let folder = folder.as_os_str().as_encoded_bytes();
+    let ends_name = |byte: Option<&u8>| byte.is_none_or(|byte| is_separator(char::from(*byte)));
+    let rest = path.strip_prefix(folder);
+    rest.is_some_and(|rest| ends_name(rest.first()) || ends_name(folder.last()))
+}
+
+/// Whether two paths of [`absolute_path`] are the same. See [`is_inside`].
+pub(crate) fn is_same(one: &Path, other: &Path) -> bool {
+    one.as_os_str() == other.as_os_str()
+}
+
+/// The path with `.` and `..` resolved by name, as the shell follows `cd`.
+pub(crate) fn without_dots(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    for component in joined.components() {
+    for component in path.components() {
         match component {
             Component::ParentDir => {
                 out.pop();
@@ -1395,20 +2285,21 @@ pub(crate) fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Pa
             other => out.push(other.as_os_str()),
         }
     }
-    real_path(&out)
+    out
 }
 
-/// The path with symlinks resolved when it (or its folder) exists.
+/// The path with symlinks resolved, as far as it exists. On macOS
+/// `/tmp/build/a.ts` is in `/private/tmp`, also when the folder is gone.
 pub(crate) fn real_path(path: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
+    for folder in path.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(folder) {
+            return match path.strip_prefix(folder) {
+                Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+                _ => real,
+            };
+        }
     }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
-            .map(|parent| parent.join(name))
-            .unwrap_or_else(|_| path.to_path_buf()),
-        _ => path.to_path_buf(),
-    }
+    path.to_path_buf()
 }
 
 /// The root of the git repository (or worktree) that holds `folder`.
@@ -1582,10 +2473,133 @@ fn unrecorded_root(review: &SessionReview) -> Option<PathBuf> {
     git_root(Path::new(review.project_path.as_deref()?))
 }
 
+/// What one session edited, and when it ran.
+struct SessionEdits {
+    session_key: String,
+    project: Option<PathBuf>,
+    start: i64,
+    end: i64,
+    paths: Vec<String>,
+}
+
+/// At most this many sessions are read to learn who else edited a file.
+const OTHERS_MAX_READ: usize = 10;
+
+/// The edits of other sessions. Two sessions can work in one folder at the
+/// same time: what the record of one shows is then not a change without a
+/// record in the other.
+#[derive(Default)]
+struct OtherEdits(Vec<SessionEdits>);
+
+impl OtherEdits {
+    /// Those of the sessions that ran in the repository of `review` when it
+    /// did, as far as History tells.
+    fn around(home: &Path, review: &SessionReview) -> Self {
+        let mut edits = Self::default();
+        let start = review.started_at.as_deref().and_then(millis);
+        let (Some(start), Some(root), Ok(mut entries)) =
+            (start, unrecorded_root(review), queue_entries(home))
+        else {
+            return edits;
+        };
+        // A History row has the time of the last record. Of the sessions
+        // that did not end before, the first to end come first.
+        entries.reverse();
+        let candidates = entries
+            .iter()
+            .filter(|entry| !entry.source_gone && entry.session_id != review.session_id)
+            .filter(|entry| {
+                i64::try_from(entry.timestamp)
+                    .is_ok_and(|end| end + END_SLACK_MS >= start - START_SLACK_MS)
+            })
+            .filter_map(|entry| Some((entry, SessionProvider::from_key(&entry.provider)?)))
+            .filter(|(entry, _)| git_root(Path::new(&entry.project)).as_ref() == Some(&root))
+            .take(OTHERS_MAX_READ);
+        let updates = thread_updates(&entries);
+        for (entry, provider) in candidates {
+            let card = cached_review(home, entry, provider, &updates, &mut CardUse::default());
+            edits.extend(card.iter());
+        }
+        edits
+    }
+
+    fn extend<'a>(&mut self, reviews: impl IntoIterator<Item = &'a SessionReview>) {
+        for review in reviews {
+            let (Some(start), Some(end), false) = (
+                review.started_at.as_deref().and_then(millis),
+                review.ended_at.as_deref().and_then(millis),
+                review.files.items.is_empty(),
+            ) else {
+                continue;
+            };
+            let paths = review.files.items.iter().map(|file| file.path.clone());
+            self.0.push(SessionEdits {
+                session_key: review.session_key.clone(),
+                project: review.project_path.as_deref().map(PathBuf::from),
+                start,
+                end,
+                paths: paths.collect(),
+            });
+        }
+    }
+
+    /// Whether a session other than `session_key` edited `path` and ran
+    /// `at` the time of its last change.
+    fn show(&self, home: &Path, session_key: &str, path: &Path, at: i64) -> bool {
+        self.0.iter().any(|other| {
+            let is_path = |edited: &String| {
+                Path::new(edited).file_name() == path.file_name()
+                    && absolute_path(edited, other.project.as_deref(), Some(home)) == path
+            };
+            other.session_key != session_key
+                && ran(other.start, other.end, at)
+                && other.paths.iter().any(is_path)
+        })
+    }
+}
+
+/// Slack at the start of a session, and at its end: the last record can be
+/// written before the command's files are.
+const START_SLACK_MS: i64 = 1000;
+const END_SLACK_MS: i64 = 60_000;
+
+/// Whether a file last changed `at` can be the work of a session with
+/// records from `start` to `end`.
+fn ran(start: i64, end: i64, at: i64) -> bool {
+    at >= start - START_SLACK_MS && at <= end + END_SLACK_MS
+}
+
+/// A file with the exact versions of the dependencies: an install, a build
+/// or an update rewrites it.
+fn is_lock_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".lock")
+        || matches!(
+            name.as_str(),
+            "bun.lockb"
+                | "go.sum"
+                | "gradle.lockfile"
+                | "npm-shrinkwrap.json"
+                | "package-lock.json"
+                | "package.resolved"
+                | "pnpm-lock.yaml"
+        )
+}
+
 /// Adds the files of the session's working tree that changed while the
-/// session ran (by their change time) and that no recorded edit shows, and
-/// a flag for them. Deleted files have no change time and are left out.
-pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCache) {
+/// session ran (by their change time) and that none of its own recorded
+/// edits shows, and a note for those that no command and no other record
+/// shows either. Deleted files have no change time and are left out.
+///
+/// `others`: the edits of the sessions already read; `None` looks for them
+/// when a file needs it.
+fn add_unrecorded_changes(
+    home: &Path,
+    review: &mut SessionReview,
+    git: &mut GitStatusCache,
+    others: Option<&OtherEdits>,
+) {
     let (Some(project), Some(start), Some(end)) = (
         review.project_path.as_deref(),
         review.started_at.as_deref().and_then(millis),
@@ -1599,22 +2613,20 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
     let Some(status) = git.status(&root) else {
         return;
     };
-    let home = dirs::home_dir();
-    let recorded: Vec<PathBuf> = review
-        .files
-        .items
-        .iter()
-        .map(|file| absolute_path(&file.path, Some(Path::new(project)), home.as_deref()))
-        .collect();
-    let mut found = Vec::new();
+    let absolute = |path: &str| absolute_path(path, Some(Path::new(project)), Some(home));
+    let files = review.files.items.iter();
+    let recorded: Vec<PathBuf> = files.map(|file| absolute(&file.path)).collect();
+    // With the real path and the change time.
+    let mut changed: Vec<(UnrecordedFile, PathBuf, i64)> = Vec::new();
     for (code, relative) in status {
-        if code.contains('D') {
+        let leftover = code == "??"
+            && relative
+                .split('/')
+                .any(|part| RUN_LEFTOVERS.contains(&part));
+        if leftover || code.contains('D') {
             continue;
         }
         let path = root.join(relative);
-        if recorded.contains(&path) || recorded.contains(&real_path(&path)) {
-            continue;
-        }
         let Some(modified) = std::fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .ok()
@@ -1623,25 +2635,62 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             continue;
         };
         let at = modified.timestamp_millis();
-        // A second of slack at the start, a minute at the end (the last
-        // record can be written before the command's files are).
-        if at < start - 1000 || at > end + 60_000 {
+        if !ran(start, end, at) {
             continue;
         }
-        found.push(UnrecordedFile {
+        let path = real_path(&path);
+        if recorded.contains(&path) {
+            continue;
+        }
+        let file = UnrecordedFile {
             display_path: relative.clone(),
             modified_at: modified.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             status: code.clone(),
-        });
-        if found.len() >= UNRECORDED_MAX {
-            break;
-        }
+        };
+        changed.push((file, path, at));
     }
-    review
-        .flags
-        .retain(|flag| flag.kind != FlagKind::UnrecordedChanges);
-    review.files.unrecorded = found;
-    if let Some(first) = review.files.unrecorded.first() {
+
+    let around;
+    let others = match others {
+        Some(others) => others,
+        None if changed.is_empty() => &OtherEdits::default(),
+        None => {
+            around = OtherEdits::around(home, review);
+            &around
+        }
+    };
+    let key = &review.session_key;
+    // With whether another record shows who changed it.
+    let mut listed: Vec<(UnrecordedFile, bool)> = changed
+        .into_iter()
+        .map(|(file, path, at)| {
+            let is_explained =
+                review.facts.shown.explains(&path, at) || others.show(home, key, &path, at);
+            (file, is_explained)
+        })
+        .collect();
+    // When there are too many, those that none shows are kept.
+    let unexplained = listed.iter().filter(|(_, is_explained)| !is_explained);
+    let mut room = UNRECORDED_MAX.saturating_sub(unexplained.count());
+    listed.retain(|(_, is_explained)| {
+        let is_kept = !is_explained || room > 0;
+        room -= usize::from(*is_explained && is_kept);
+        is_kept
+    });
+    listed.truncate(UNRECORDED_MAX);
+    let mut unexplained: Vec<&UnrecordedFile> = listed
+        .iter()
+        .filter(|(_, is_explained)| !is_explained)
+        .map(|(file, _)| file)
+        .collect();
+    if unexplained
+        .iter()
+        .all(|file| is_lock_file(&file.display_path))
+    {
+        unexplained.clear();
+    }
+
+    let note = unexplained.first().map(|first| {
         let seq = review
             .commands
             .items
@@ -1650,23 +2699,22 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             .find(|c| c.timestamp.as_str() <= first.modified_at.as_str())
             .map(|c| c.seq)
             .unwrap_or(0);
-        let timestamp = first.modified_at.clone();
-        review.flags.push(ReviewFlag {
+        ReviewFlag {
             kind: FlagKind::UnrecordedChanges,
-            severity: Severity::Medium,
+            severity: Severity::Note,
             title: "Files changed during the session that the record does not show".to_string(),
-            timestamp,
+            timestamp: first.modified_at.clone(),
             seq,
             call_id: None,
+            subagent: None,
             command: None,
             exit_code: None,
+            result_line: None,
             earlier_command: None,
             path: Some(first.display_path.clone()),
-            paths: review
-                .files
-                .unrecorded
+            paths: unexplained
                 .iter()
-                .map(|f| f.display_path.clone())
+                .map(|file| file.display_path.clone())
                 .collect(),
             added: None,
             removed: None,
@@ -1675,10 +2723,53 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             custom: false,
             quote: None,
             quote_at: None,
-        });
+        }
+    });
+    review
+        .notes
+        .retain(|note| note.kind != FlagKind::UnrecordedChanges);
+    review.notes.extend(note);
+    review.files.unrecorded = listed.into_iter().map(|(file, _)| file).collect();
+    sort_flags(&mut review.notes);
+}
+
+/// A file changed after the tests when it did so this long after they ended:
+/// a file system can keep the time of a change in steps of two seconds.
+const AFTER_TESTS_MS: i64 = 2000;
+
+/// Takes back that the last run passed after the last code edit when a file of
+/// the work changed on disk after it, while the session ran, and its record has
+/// no change then: a commit hook formats the code, or another session or the
+/// person edits it.
+fn withdraw_stale_pass(home: &Path, review: &mut SessionReview) {
+    let Tested::Yes(Some(tested)) = review.facts.tested else {
+        return;
+    };
+    let (Some(project), Some(start), Some(end)) = (
+        review.project_path.as_deref(),
+        review.started_at.as_deref().and_then(millis),
+        review.ended_at.as_deref().and_then(millis),
+    ) else {
+        return;
+    };
+    let is_after = |at: i64| at > tested + AFTER_TESTS_MS && ran(start, end, at);
+    let on_card = review.files.items.iter().filter(|file| {
+        let path = absolute_path(&file.path, Some(Path::new(project)), Some(home));
+        let modified = std::fs::metadata(path).and_then(|meta| meta.modified());
+        let modified = modified.map(chrono::DateTime::<chrono::Utc>::from);
+        !file.no_test_needed && modified.is_ok_and(|at| is_after(at.timestamp_millis()))
+    });
+    let by_others = review.files.unrecorded.iter().filter(|file| {
+        let path = &file.display_path;
+        let is_code = !is_lock_file(path) && !needs_no_test(Path::new(path), None, Some(home));
+        is_code && millis(&file.modified_at).is_some_and(is_after)
+    });
+    let on_card = on_card.map(|file| &file.display_path);
+    let mut changed = on_card.chain(by_others.map(|file| &file.display_path));
+    if let Some(path) = changed.next() {
+        review.facts.tested = Tested::Not(format!("`{path}` changed on disk after it"));
+        review.verdict = verdict(&review.flags, &review.facts);
     }
-    sort_flags(&mut review.flags);
-    review.verdict = verdict(&review.flags, review.facts.passed_after_last_edit);
 }
 
 // ── Time ────────────────────────────────────────────────────────────
@@ -1879,15 +2970,18 @@ fn queue_from(
         })
         .filter(|(entry, provider)| seen.insert((*provider, entry.session_id.clone())))
         .take(QUEUE_MAX_READ);
+    let updates = thread_updates(entries);
     let mut git = GitStatusCache::default();
+    let mut others = OtherEdits::default();
     let mut reviews = Vec::new();
     for (entry, provider) in candidates {
         if reviews.len() >= QUEUE_MAX_SESSIONS {
             break;
         }
-        let Ok(mut review) = cached_review(home, entry, provider, used) else {
+        let Ok(mut review) = cached_review(home, entry, provider, &updates, used) else {
             continue;
         };
+        others.extend([&review]);
         let ended = review.ended_at.as_deref().and_then(millis);
         if ended.is_some_and(|ended| ended < since_ms) {
             continue;
@@ -1921,7 +3015,8 @@ fn queue_from(
     );
     for review in &mut reviews {
         if review.reviewed_at.is_none() {
-            add_unrecorded_changes(review, &mut git);
+            add_unrecorded_changes(home, review, &mut git, Some(&others));
+            withdraw_stale_pass(home, review);
         }
     }
     // Flagged sessions first (high, then medium), each newest first.
@@ -1930,7 +3025,7 @@ fn queue_from(
         let rank = |r: &SessionReview| match r.verdict.level {
             VerdictLevel::Check => 0,
             VerdictLevel::Look => 1,
-            VerdictLevel::Clear | VerdictLevel::Passed => 2,
+            VerdictLevel::Clear => 2,
         };
         let pending = |r: &SessionReview| u8::from(r.reviewed_at.is_some());
         pending(a)
@@ -1962,9 +3057,10 @@ static CARD_CACHE: std::sync::Mutex<
     Option<std::collections::HashMap<(SessionProvider, String), (String, SessionReview)>>,
 > = std::sync::Mutex::new(None);
 
-/// What a card depends on: the Claude Code transcript's size and change
-/// time, or the Codex thread's last update in History. `None`: unknown, so
-/// the card is built again.
+/// What a card depends on: the size and change time of the Claude Code
+/// transcript and of those of its subagents, or the Codex thread's last
+/// update in History (see [`children_fingerprint`] for the threads it
+/// started). `None`: unknown, so the card is built again.
 fn record_fingerprint(
     home: &Path,
     entry: &HistoryEntry,
@@ -1974,22 +3070,50 @@ fn record_fingerprint(
         SessionProvider::ClaudeCode => {
             let path =
                 super::claude_files::find_claude_session_file_under(home, &entry.session_id)?;
-            let meta = std::fs::metadata(&path).ok()?;
-            let modified = meta
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?;
+            let stamp = |path: &Path| {
+                let meta = std::fs::metadata(path).ok()?;
+                let modified = meta.modified().ok()?;
+                let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some((meta.len(), modified.as_nanos()))
+            };
+            let (size, modified) = stamp(&path)?;
+            let folder = path.with_extension("").join("subagents");
+            let subagents: Vec<_> = super::claude_files::subagent_transcripts(vec![folder])
+                .iter()
+                .filter_map(|path| stamp(path))
+                .collect();
             Some(format!(
-                "{}:{}:{}",
+                "{}:{size}:{modified}:{}:{}:{}",
                 home.display(),
-                meta.len(),
-                modified.as_nanos()
+                subagents.len(),
+                subagents.iter().map(|(size, _)| size).sum::<u64>(),
+                subagents.iter().map(|(_, at)| *at).max().unwrap_or(0),
             ))
         }
         SessionProvider::Codex => Some(format!("{}:{}", home.display(), entry.timestamp)),
         _ => None,
     }
+}
+
+/// When each Codex thread was last updated, from History.
+type ThreadUpdates = HashMap<String, u64>;
+
+fn thread_updates(entries: &[HistoryEntry]) -> ThreadUpdates {
+    let codex = entries
+        .iter()
+        .filter(|entry| entry.provider == SessionProvider::Codex.as_key());
+    codex
+        .map(|entry| (entry.session_id.clone(), entry.timestamp))
+        .collect()
+}
+
+/// The part of a card's fingerprint for the sessions of its subagents: they
+/// can go on when the session itself has nothing new.
+fn children_fingerprint(review: &SessionReview, updates: &ThreadUpdates) -> String {
+    let children = review.facts.child_sessions.iter();
+    children
+        .map(|id| format!("|{}", updates.get(id).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// Drops the cards of `home` that this queue did not use: sessions that
@@ -2010,6 +3134,7 @@ fn cached_review(
     home: &Path,
     entry: &HistoryEntry,
     provider: SessionProvider,
+    updates: &ThreadUpdates,
     used: &mut CardUse,
 ) -> Result<SessionReview, String> {
     let key = (provider, entry.session_id.clone());
@@ -2018,7 +3143,8 @@ fn cached_review(
     if let Some(fingerprint) = &fingerprint {
         let cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((built_from, review)) = cache.as_ref().and_then(|cache| cache.get(&key)) {
-            if built_from == fingerprint {
+            let children = children_fingerprint(review, updates);
+            if *built_from == format!("{fingerprint}{children}") {
                 used.keys.insert(key);
                 return Ok(review.clone());
             }
@@ -2026,6 +3152,8 @@ fn cached_review(
     }
     let review = record_review_in(home, &entry.session_id, provider)?;
     if let Some(fingerprint) = fingerprint {
+        let children = children_fingerprint(&review, updates);
+        let fingerprint = format!("{fingerprint}{children}");
         let mut cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache
             .get_or_insert_with(Default::default)
@@ -2044,7 +3172,7 @@ pub const CARDS_FILE_NAME: &str = "review-cards.json";
 /// Layout of [`StoredCards`] and of what a card is built from. Bump it when
 /// a rule, a card field or the activity read changes what a card says for
 /// the same record: every stored card is then built again.
-const STORED_CARDS_VERSION: u32 = 2;
+const STORED_CARDS_VERSION: u32 = 10;
 
 /// The cards the last queue read used, each with the [`record_fingerprint`]
 /// it was built from. A one-shot `c9watch review` starts from these instead
@@ -2067,7 +3195,11 @@ struct StoredCard {
     review: SessionReview,
     /// The card's fields that its JSON leaves out (`serde(skip)`), which a
     /// later step still reads. A field added there must be added here too.
-    passed_after_last_edit: bool,
+    tested: Tested,
+    followed_by: Option<RunResult>,
+    changes: Changes,
+    shown: ShownChanges,
+    child_sessions: Vec<String>,
     /// `no_test_needed` of each of `review.files.items`, in order.
     no_test_needed: Vec<bool>,
 }
@@ -2083,7 +3215,11 @@ impl StoredCard {
             provider,
             session_id: session_id.to_string(),
             built_from: built_from.to_string(),
-            passed_after_last_edit: review.facts.passed_after_last_edit,
+            tested: review.facts.tested.clone(),
+            followed_by: review.facts.followed_by,
+            changes: review.facts.changes.clone(),
+            shown: review.facts.shown.clone(),
+            child_sessions: review.facts.child_sessions.clone(),
             no_test_needed: review
                 .files
                 .items
@@ -2100,7 +3236,11 @@ impl StoredCard {
         if self.no_test_needed.len() != review.files.items.len() {
             return None;
         }
-        review.facts.passed_after_last_edit = self.passed_after_last_edit;
+        review.facts.tested = self.tested;
+        review.facts.followed_by = self.followed_by;
+        review.facts.changes = self.changes;
+        review.facts.shown = self.shown;
+        review.facts.child_sessions = self.child_sessions;
         for (file, flag) in review.files.items.iter_mut().zip(self.no_test_needed) {
             file.no_test_needed = flag;
         }

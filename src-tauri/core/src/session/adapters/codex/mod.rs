@@ -1,5 +1,5 @@
-//! Codex: rollout files under `~/.codex/sessions`. Read only: no open,
-//! stop or rename.
+//! Codex: rollout files under `~/.codex/sessions`, plain or compressed
+//! (`session::rollout_file`). Read only: no open, stop or rename.
 
 use super::claude_code::enrich::enrich_claude_transcript;
 use super::{Capabilities, DataSource, Detection, ProviderAdapter};
@@ -13,8 +13,10 @@ use crate::session::enrichment::{
 };
 use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
 use crate::session::local_index::import::IndexPass;
+use crate::session::local_index::{source_state, SourceState};
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::report::{CodexThread, CodexThreads, CodexWaits, ReportRecord};
+use crate::session::review_subagents::SubagentActivity;
 use crate::session::source::SessionProvider;
 use crate::session::source::{
     health_from_last_timestamp, DetectedSession, ProviderPayload, SessionIdentity,
@@ -24,6 +26,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) mod activity;
+mod shell_output;
 
 pub(crate) struct CodexAdapter;
 
@@ -218,8 +221,27 @@ impl ProviderAdapter for CodexAdapter {
         })
     }
 
+    /// The rollout at `path` in either form: when Codex compresses it or
+    /// turns it back, the session is not gone.
+    fn source_state(&self, path: &Path, _session_id: &str) -> SourceState {
+        match source_state(path) {
+            SourceState::Missing => crate::session::rollout_file::other_form(path)
+                .map_or(SourceState::Missing, |other| source_state(&other)),
+            state => state,
+        }
+    }
+
     fn activity(&self, home: &Path, session_id: &str) -> Result<RawActivity, String> {
         activity::extract(home, session_id)
+    }
+
+    fn subagents(
+        &self,
+        home: &Path,
+        _session_id: &str,
+        activity: &RawActivity,
+    ) -> Vec<SubagentActivity> {
+        activity::subagents(home, activity)
     }
 
     fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {

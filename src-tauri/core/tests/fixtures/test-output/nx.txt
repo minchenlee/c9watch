@@ -1,0 +1,63 @@
+######## exit 1: nx run-many -t test
+
+ NX   Running target test for 2 projects:
+
+- a
+- b
+
+
+
+> nx run b:test
+
+(node:4559) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+> b@1.0.0 test
+> node t.js
+
+broken
+npm error Lifecycle script `test` failed with error:
+npm error code 1
+npm error path /work/nx-t/packages/b
+npm error workspace b@1.0.0
+npm error location /work/nx-t/packages/b
+npm error command failed
+npm error command sh -c node t.js
+✔  nx run a:test
+
+
+
+ NX   Running target test for 2 projects failed
+
+Failed tasks:
+
+- b:test
+
+Output of 1 successful task was not shown. Run with --verbose or --output-style=static to see it.
+
+  Run duration:      1.2s
+  Cache:             0/1 hit (0%)
+  Critical path:     1.2s (1 task)
+  Recoverable time:  <1ms
+######## exit 0: nx run-many -t test
+
+ NX   Running target test for 2 projects:
+
+- a
+- b
+
+
+✔  nx run a:test
+✔  nx run b:test
+
+
+
+ NX   Successfully ran target test for 2 projects
+
+
+Output of 2 successful tasks were not shown. Run with --verbose or --output-style=static to see it.
+
+  Run duration:      1.1s
+  Cache:             0/2 hit (0%)
+  Critical path:     1.1s (1 task)
+  Recoverable time:  <1ms

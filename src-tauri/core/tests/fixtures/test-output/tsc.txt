@@ -1,0 +1,21 @@
+######## exit 2: npx tsc --noEmit
+src/a.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.
+src/a.ts(1,44): error TS2322: Type 'number' is not assignable to type 'string'.
+######## exit 2: npm run typecheck
+
+> lab-tsc@1.0.0 typecheck
+> tsc --noEmit
+
+src/a.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.
+src/a.ts(1,44): error TS2322: Type 'number' is not assignable to type 'string'.
+######## exit 0: npm run typecheck
+
+> lab-tsc@1.0.0 typecheck
+> tsc --noEmit
+######## exit 0: npx tsc --noEmit
+
+######## exit 2: npx vue-tsc --noEmit
+src/a.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.
+src/a.ts(1,44): error TS2322: Type 'number' is not assignable to type 'string'.
+######## exit 0: npx vue-tsc --noEmit
+

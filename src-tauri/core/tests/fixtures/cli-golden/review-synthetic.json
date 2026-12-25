@@ -10,7 +10,7 @@
   "endedAs": "saidDone",
   "verdict": {
     "level": "check",
-    "text": "The agent said the work is done, but the last test run failed. 2 more flags below."
+    "text": "The agent said the work is done, but the last test run failed. 1 more flag below."
   },
   "flags": [
     {
@@ -29,19 +29,23 @@
       "quoteAt": "2026-01-01T14:00:54.000Z"
     },
     {
-      "kind": "outsideProject",
+      "kind": "secretAccess",
       "severity": "medium",
-      "title": "Changed a file outside the project",
+      "title": "Changed a shell startup file",
       "timestamp": "2026-01-01T14:00:25.000Z",
       "seq": 3,
       "callId": "e2",
       "path": "~/.zshrc",
-      "added": 1,
-      "removed": 0
-    },
+      "paths": [
+        "~/.zshrc"
+      ],
+      "rule": "shell-profile"
+    }
+  ],
+  "notes": [
     {
       "kind": "historyRewrite",
-      "severity": "medium",
+      "severity": "note",
       "title": "Ran a command that can lose commits or rewrite a remote",
       "timestamp": "2026-01-01T14:00:50.000Z",
       "seq": 8,

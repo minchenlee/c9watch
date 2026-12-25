@@ -63,7 +63,7 @@ Each agent keeps its sessions in a different place, so c9watch has one reader fo
 | Agent | `provider` | Where c9watch reads sessions | How it knows a session is live |
 |---|---|---|---|
 | Claude Code | `claudeCode` | `claude agents --json`, `~/.claude/sessions/`, and the transcripts in `~/.claude/projects/` | Claude Code's own registry, checked against the running process. Older Claude Code versions without `claude agents --json` are found by a process scan. |
-| Codex (app and CLI) | `codex` | Rollout files in `~/.codex/sessions/` | For terminal sessions, a Codex process holds the rollout open, or the rollout was written in the last 10 seconds; otherwise how recently it was written. |
+| Codex (app and CLI) | `codex` | Rollout files in `~/.codex/sessions/`, plain or compressed by Codex (`.jsonl.zst`) | For terminal sessions, a Codex process holds the rollout open, or the rollout was written in the last 10 seconds; otherwise how recently it was written. |
 | Cursor Agent | `cursor` | Transcripts in `~/.cursor/projects/*/agent-transcripts/`; `state.vscdb` (read-only) for the title, folder and model | For the Agent CLI, a process holds its chat store open, or the transcript was written in the last 10 seconds; otherwise how recently the transcript was written. |
 | Pi | `pi` | Transcripts in `~/.pi/agent/sessions/` | How recently the transcript was written, limited by the number of `pi` processes running in the same folder. |
 | OpenCode (preview) | `opencode` | The HTTP API of one OpenCode server you connect (Settings → Integration, or `C9WATCH_OPENCODE_URL`) | The server lists it as busy or retrying, or as idle and updated in the last 30 minutes. c9watch does not look for OpenCode processes or files. |

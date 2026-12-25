@@ -14,6 +14,28 @@ pub fn find_claude_session_file_under(home: &Path, session_id: &str) -> Option<P
     find_session_file_in_projects_dir(&home.join(".claude").join("projects"), session_id)
 }
 
+/// The transcripts of subagents (`agent-<id>.jsonl`) anywhere below
+/// `folders`, each the `subagents` folder of a session. Links are skipped:
+/// they point at a transcript that is listed by itself.
+pub(crate) fn subagent_transcripts(mut folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() && name.starts_with("agent-") && name.ends_with(".jsonl") {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
 /// A session id that names one file inside a project directory: not
 /// empty, not absolute, and without separators, `..` or NUL.
 fn is_plain_session_id(session_id: &str) -> bool {

@@ -1,0 +1,31 @@
+######## exit 1: dart test
+00:00 +0: loading test/a_test.dart
+00:00 +0: test/a_test.dart: one
+00:00 +1: test/a_test.dart: two
+00:00 +1 -1: test/a_test.dart: two [E]
+  Expected: false
+    Actual: <true>
+
+  package:matcher        expect
+  test/a_test.dart 6:21  main.<fn>
+
+00:00 +1 -1: test/a_test.dart: three
+00:00 +2 -1: Some tests failed.
+
+Failing tests:
+  test/a_test.dart: two
+
+Consider enabling the flag chain-stack-traces to receive more detailed exceptions.
+For example, 'dart test --chain-stack-traces'.
+######## exit 0: dart test
+00:00 +0: loading test/a_test.dart
+00:00 +0: test/a_test.dart: one
+00:00 +1: test/a_test.dart: two
+00:00 +2: test/a_test.dart: three
+00:00 +3: All tests passed!
+######## exit 0: dart test
+00:00 +0: loading test/a_test.dart
+00:00 +0: test/a_test.dart: one
+00:00 +1: test/a_test.dart: two
+00:00 +2: test/a_test.dart: three
+00:00 +2 ~1: All tests passed!

@@ -1,0 +1,8 @@
+######## exit 1: golangci-lint run ./...
+a.go:1: : # labbad [labbad.test]
+./a.go:3:23: cannot use "x" (untyped string constant) as int value in return statement (typecheck)
+package labbad
+1 issues:
+* typecheck: 1
+######## exit 0: golangci-lint run ./...
+0 issues.

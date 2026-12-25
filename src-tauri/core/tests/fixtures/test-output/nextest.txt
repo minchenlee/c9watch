@@ -1,0 +1,110 @@
+######## exit 4, no test ran: cargo nextest run nothing_here
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+────────────
+ Nextest run ID 7f4c9557-ca45-474f-8da6-0cd9de8fbd70 with nextest profile: default
+    Starting 0 tests across 2 binaries (4 tests skipped)
+────────────
+     Summary [   0.000s] 0 tests run: 0 passed, 4 skipped
+error: no tests to run
+(hint: use `--no-tests` to customize)
+######## exit 100: cargo nextest run
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+────────────
+ Nextest run ID a6325da5-60cb-4f23-847b-13351c08c6ba with nextest profile: default
+    Starting 3 tests across 2 binaries (1 test skipped)
+     SIGABRT [   0.011s] (1/3) rs-t::it it_works
+  stdout ───
+
+    running 1 test
+
+    (test aborted with signal 6: SIGABRT)
+
+  Cancelling due to test failure: 2 tests still running
+        PASS [   0.012s] (2/3) rs-t tests::last
+        PASS [   0.013s] (3/3) rs-t tests::a
+────────────
+     Summary [   0.014s] 3 tests run: 2 passed, 1 failed, 1 skipped
+     SIGABRT [   0.011s] (1/3) rs-t::it it_works
+error: test run failed
+######## exit 100: cargo nextest run
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+────────────
+ Nextest run ID c9bbcee4-eef3-4bc6-a6ec-d90c53269e28 with nextest profile: default
+    Starting 3 tests across 2 binaries (1 test skipped)
+        PASS [   0.005s] (1/3) rs-t tests::a
+        PASS [   0.008s] (2/3) rs-t::it it_works
+        FAIL [   0.008s] (3/3) rs-t tests::last
+  stdout ───
+
+    running 1 test
+    test tests::last ... FAILED
+
+    failures:
+
+    failures:
+        tests::last
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'tests::last' (7027) panicked at src/lib.rs:9:25:
+    assertion failed: !mode("fail") && !mode("all")
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure
+────────────
+     Summary [   0.013s] 3 tests run: 2 passed, 1 failed, 1 skipped
+        FAIL [   0.008s] (3/3) rs-t tests::last
+error: test run failed
+######## exit 0: cargo nextest run
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+────────────
+ Nextest run ID 63b864f6-dc55-4697-a42e-6cdfe4662da0 with nextest profile: default
+    Starting 3 tests across 2 binaries (1 test skipped)
+        PASS [   0.005s] (1/3) rs-t tests::a
+        PASS [   0.004s] (2/3) rs-t tests::last
+        PASS [   0.005s] (3/3) rs-t::it it_works
+────────────
+     Summary [   0.007s] 3 tests run: 3 passed, 1 skipped
+######## exit 100: cargo nextest run
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+────────────
+ Nextest run ID a8b594c4-93ff-4f30-abb7-953856837660 with nextest profile: default
+    Starting 3 tests across 2 binaries (1 test skipped)
+        FAIL [   0.009s] (1/3) rs-t::it it_works
+  stdout ───
+
+    running 1 test
+    test it_works ... FAILED
+
+    failures:
+
+    failures:
+        it_works
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'it_works' (7177) panicked at tests/it.rs:1:118:
+    assertion failed: m != "all" && m != "second"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 2 tests still running
+        PASS [   0.009s] (2/3) rs-t tests::last
+        PASS [   0.012s] (3/3) rs-t tests::a
+────────────
+     Summary [   0.014s] 3 tests run: 2 passed, 1 failed, 1 skipped
+        FAIL [   0.009s] (1/3) rs-t::it it_works
+error: test run failed

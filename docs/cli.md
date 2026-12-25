@@ -537,9 +537,10 @@ c9watch activity 019a --compact                # Bare prefix, no command text
 ```
 
 **Providers.** Claude Code (the transcript under `~/.claude/projects/`) and
-Codex (every rollout file of the thread under `~/.codex/sessions/`): the
-providers with `activity` in [Provider coverage](#provider-coverage). For any
-other provider the command exits 1 with, for example,
+Codex (every rollout file of the thread under `~/.codex/sessions/`, also those
+Codex has compressed to `.jsonl.zst`): the providers with `activity` in
+[Provider coverage](#provider-coverage). For any other provider the command
+exits 1 with, for example,
 `activity is not supported for Cursor sessions (supported: Claude Code, Codex)`.
 An OpenCode key is not resolved at all, so no server is contacted.
 
@@ -722,7 +723,7 @@ they were read.
 | `kind` | Fields |
 |--------|--------|
 | `prompt` | none. The prompt text is never included. |
-| `fileEdit` | `tool`, `op` (`add`, `edit`, `write`, `delete`, `move`), `path` (absolute for Claude Code, as written in the patch for Codex; for a move, the new path), `fromPath` (move only), `status` (`ok`, `error`, `pending`; only when known). A patch that touches three files is three events with one `callId`. |
+| `fileEdit` | `tool`, `op` (`add`, `edit`, `write`, `delete`, `move`), `path` (absolute for Claude Code; for Codex, relative to the session's folder when the file is in it; for a move, the new path), `fromPath` (move only), `status` (`ok`, `error`, `pending`; only when known). A patch that touches three files is three events with one `callId`. |
 | `command` | `tool`, `command`, `truncated`, `durationMs`, `status`, `recordedAs` (below) |
 | `subagent` | `agentType`, `description`, `endedAt`, `durationMs`, `status`, `childSessionKey` (Codex: the child thread's key). Each only when known. |
 | `wait` | `reason` (`input`: from a turn end to the next prompt; `question`: from a question tool call to its answer), `durationMs`, `endedAt`. Only closed waits; an open wait is `summary.waitingSince`. |
@@ -797,8 +798,11 @@ Without `--compact`, command text and subagent descriptions are printed, as
   find the same calls, only the commands that every reading finds at the same
   place are kept, without text, and questions and patches of that script are
   dropped: a call is missed rather than guessed.
-- Codex file edits come from `apply_patch` patches. Text that looks like a
-  patch is never printed as a command.
+- Codex file edits come from the record Codex keeps of each patch it applied,
+  also from a script. In a rollout file without such records they are read
+  from the text of the `apply_patch` call, so an edit whose patch a script
+  puts together is missing. Text that looks like a patch is never printed as
+  a command.
 - `cost` is `null` when a model has no price in c9watch. The tokens are still
   reported.
 - `waitingSince` says what the record shows. A session that was closed while
@@ -849,31 +853,235 @@ with the same errors. Other providers get
 `review is not supported for Cursor sessions (supported: Claude Code, Codex)`.
 
 **Flags are rules, not judgement.** No model is asked. Each flag points at one
-event of the session's [activity](#activity--what-a-session-did) (`seq`). No
-flag is not a pass: the verdict is `passed` only when the last test run (or
-check) with a known result passed after the last edit.
+event of the session's [activity](#activity--what-a-session-did) (`seq`).
 
-A test or check run's `result` is `passed` or `failed` by its exit status, and
-`unknown` when the exit status does not say: the run is piped (`cargo test |
-tail`, unless `set -o pipefail`), followed by `||` (`npm test || true`) or by
-`;` and another command, put in the background, or refused or stopped.
+**No flag is not a pass**, and the card never says that the work is tested.
+Without a flag the verdict is `clear`, and its sentence says what the record
+shows of the last test run or, with no test run, of the last check: "The last
+test run passed after the last code edit", or what is open, as in "The last test
+run passed, but `python3 scripts/gen.py` ran after it and may have changed
+files". Its words are to be taken literally:
+
+- A file *was edited* when an edit tool changed it. A command only *may have
+  changed* files, be it `sed -i`, `git merge` or a script, and not when it says
+  itself that it changed nothing (`Already up to date.`).
+- *The last test run* is the last one on the work, as far as the record shows
+  (see below). The card calls it "the last test run on the work" where a later
+  one that was not could be meant. When none is known to have been on the work,
+  "tests ran only in another folder, or on another version of the code", or a
+  test run passed, "but the record does not show on which changes". When it
+  failed, and something after it can have run the tests again, the card names
+  that. When every edit that the record shows was changed back after a failure in
+  another checkout, it says that.
+- *The last code edit* leaves out files that need no run (see below).
+- *The record shows only* selected tests, the tests of one package or tests in
+  another language, when the commands and what they printed show no others.
+
+Nothing is open when all of this holds:
+
+- The last test run passed. With no test run, the last check did, and the agent
+  did not say that the tests pass.
+- It ran on the work: in the project, or in a worktree, clone or copy that the
+  session worked in (see "Worktrees, clones and copies"). A run in another
+  checkout (`cd ../base && npm test`), or between `git stash` and `git stash
+  pop`, says how the tests do without the changes, and is left out.
+- Every other run passed too, or was followed by one that shows that the same
+  tests pass now: the same command, or one that is documented to do more, in the
+  same folder, with the same options, versions and variables, and with no fewer
+  tests. After `pytest` failed, neither `pytest -k login` nor `pytest --reruns 3`
+  shows it, and neither does `pytest` in another checkout. c9watch knows the
+  options of about 40 test and check tools; one that it does not know leaves this
+  open.
+- Each edited file had a run after its last edit that is about it: of all tests
+  in its folder or above, and in its language. Some of the tests are not enough,
+  unless the file is one of them: by their names (`pytest -k login`, `npm test --
+  src/login.test.ts`), by a script (`npm run test:unit`), from a list that need
+  not have all (`cat changed.txt | xargs npx vitest run`), or those of another
+  package of the workspace. `pytest tests` is not enough for a file in `api/`
+  when there is `api/tests/` too. What `make test` or `npm test` ran shows in its
+  output: when that has the summary of pytest alone, it says nothing about a
+  `.ts` file. Docs, pictures, temporary files, copies to try something in,
+  settings of something else (`~/.zshrc`, `.vscode/`, `.github/workflows/`) and
+  scripts of the user that are in no project (`~/bin/backup.py`) need no run.
+- A run that names no tests is one of all of them, where its tool looks: `rspec`
+  in `spec/`, and pytest by the `testpaths`, `--ignore` and `--deselect` in the
+  settings of the project. The settings of other tools are not read. When it ran
+  fewer tests than a run of a part of them did before, it is not enough.
+- Each test suite that the session ran on the project passed again after the
+  last edit that it can feel. After `npx vitest run` and `npx playwright test`,
+  `pytest` and `pytest --runslow`, or `npm run test:unit` and `npm run test:e2e`,
+  an edit needs both.
+- The run took the files as they were then. One in a container does when the
+  command gives it the folder that the tests run in (`docker run -v .:/app -w
+  /app …`), or when the record shows that its image was built after the edit.
+  `dotnet test --no-build`, `ctest`, `./build/tests` and `node --test dist` do
+  after a build.
+- Nothing changed files after that run, or can have: `git merge`, `sed -i`,
+  `cat > src/app.ts`, or a script or program that c9watch does not know
+  (`python3 scripts/gen.py`). Nor did a file change on disk later in the
+  session, by a commit hook for example. Code that was broken on purpose and put
+  back (`git checkout -- src/app.ts`) needs a run after that, and so does a
+  change of a prompt (`prompts/system.md`) or an env file.
+- The tests that failed are still there, and still run. No command can have
+  deleted them (`rm -r test/login`) or left them out of their file (`sed -i
+  12,20d test/a.test.ts`, `cat > test/a.test.ts`, `git checkout main`), and no
+  edit took some out that are nowhere else, or changed what decides which tests
+  run: `exclude` in `vitest.config.ts`, the `test` script in `package.json`, a
+  condition before a test, the rows of its table. When the same command says how
+  many tests ran, that there are no fewer than before is enough.
+
+What is open raises no flag. With nothing open the card still knows only which
+tests ran, not what they check: a changed expectation, an assertion that was
+taken out, or a failing test with another one in its place does not show in its
+sentence (`--changes` shows what the session changed). It knows the test suites
+that the session ran, not what else the project has. And c9watch does not know
+every test tool, script and settings file, so more can be open than it says.
+
+**Worktrees, clones and copies.** An agent makes them to work in them, or to look
+at something or try it, and the record does not say which. For c9watch the
+session worked in one when
+
+- it made a branch by name in a worktree or a clone (`git worktree add ../login
+  -b login`) and changed code there, or
+- it changed code and committed it there, and from a clone or a copy pushed it,
+  or
+- an edit tool changed code in a worktree or a clone next to the project. Where
+  the session changed no code in the project, a copy next to it counts too, and
+  so does a worktree or a clone in a temporary folder.
+
+It did not when it took the checkout away with nothing committed in it, dropped
+its branch (`git branch -D login`), only added tests there, or made it to look at
+a commit (`--detach`, `HEAD~1`, `git checkout HEAD~1`) and committed nothing.
+
+The tests have to pass where the session worked. When they fail there, that
+raises a flag as it does in the project. A run in the project does not settle it:
+the project does not have that code. The other way round, a failure that was
+committed in the project stays open there when the work goes on in a worktree and
+the tests pass only in that ("it was not run again in the same folder"). The same
+goes for changes that are in both when only the worktree has what mended them.
+
+Once the changes are in the project, the tests have to pass there, unless git
+says that it has just what was tested (`Fast-forward`). The command that brings
+them has to name the worktree, its branch, or a patch that was written there:
+`git merge login`, `cp ../login/src/a.ts src/`, `git -C ../login diff | git
+apply`. After `git pull` the record does not show what came, and the card says
+so.
+
+In any other checkout something was only tried. In a copy, for example (`cp -r .
+/tmp/try`), the code is broken to see whether the tests notice it. A run there
+counts for the work as long as both have the same code, and no longer once
+something was changed in only one of them. An install, a code generator and a new
+`.env` make no other code. Files that a command copies there count from then on,
+until git puts them back (`git checkout -- .`, `git stash`, `git reset --hard`).
+
+A failure in a checkout that lacks some of the session's changes is not one of
+the work. That is how a new test is checked: it is copied to a worktree without
+the fix, where it has to fail. A folder that is made again is a new checkout.
+
+A checkout made at `HEAD` has the last commit of the project. When it is made at
+a branch by name or from a server, or updated from one (`git worktree add ../base
+main`, `git pull`, `git reset --hard origin/main`), the record does not show
+which version it has. The card does not take a run there for one of the work, and
+says that the record "does not show whether a run in another folder tested that".
+`git pull` in a clone of the project brings what the project has committed.
+
+When something that was tried in another checkout comes to the project, so do the
+runs that failed on it. The others raise no flag, and the card says that they are
+not on the work: "The last test run on the work passed, but a later one failed in
+another folder".
+
+**Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
+c9watch reads the whole command, how it ended and what it printed:
+
+- The exit status of `npm test` is that of the tests. The exit status of
+  `npm test | tail -20` is that of `tail`, so there the summary the runner
+  printed decides (`Tests: 1 failed, 41 passed`). `resultLine` is that line.
+- One line of the run that says a test failed is enough for `failed`. When the
+  exit status says that the tests passed, a line that another command printed
+  (`npm test && cat old.log`) is not one of the run. `passed` needs the summary
+  of the whole run, and nothing cut away that could say otherwise: of a command
+  that runs several suites (a loop, `make test`, `npm test --workspaces`), that
+  of each.
+- A run in the background counts once its end is in the record.
+- Where neither says it, the result is `unknown` and `unknownBecause` says why
+  (`piped`, `followed by ||`, `followed by another command`, `in the
+  background`, `stopped before its end`, `a part of it failed`...). No flag is
+  raised about it.
+- A run that ran no test (none matched, its tool or script is not there, the
+  command was refused) is `unknown` too, and the run before it stays the last
+  one.
+
+The summaries c9watch knows: cargo test and nextest, Vitest, Jest, Mocha,
+Jasmine, AVA, `node --test` and TAP, Playwright, Cypress, Bun, Deno, pytest,
+unittest, `go test`, Swift and Xcode, RSpec, Minitest, PHPUnit, ExUnit, Bats,
+prove, `dotnet test`, CTest, Dart and Flutter, Zig, tox and nox, Gradle, Maven,
+Turborepo and Nx; and for checks cargo, tsc, ESLint, svelte-check, Ruff, mypy,
+Pyright, Flake8, Biome, golangci-lint, Go, .NET, Xcode and Vite builds.
+
+**Subagents.** What the subagents of a session did is part of its work. Claude
+Code keeps a record of each. Their commands, edits and other tool calls count in
+the order they happened, among those of the main agent: tests that fail in a
+subagent are the last test run, and a file that it changes after the tests
+passed is not tested. What a subagent did has `subagent`: what it was asked to
+do, else its type. Its `seq` and `callId` are those of the event that shows the
+subagent, because `activity` has no events for what it did, so a `seq` can come
+more than once. Some cases differ:
+
+- A subagent can have a git worktree of its own. When it ran the tests there, or
+  that they failed, raises no flag. But what it wrote there is open until the
+  tests passed on it too: in that worktree, or in the main agent's folder after
+  `git merge worktree-agent-a1` or the like brought it there. What it runs in the
+  main agent's folder counts like any other run.
+- A Codex subagent is a session with a card of its own. Its parent's card takes
+  what it says about the tests (`lastTest`, `lastCheck` and the flags about
+  them), not its commands and files.
+- When the record of a subagent is not there, what it did is open when the last
+  run started before the subagent ended, or when it had a git worktree of its
+  own.
+
+**Flags** are what to check before you trust the work. One that says that tests
+did not run, or not again, is raised only when nothing else in the record can
+have run them: a script or target that is named after a check
+(`./scripts/verify.sh`, `npm run verify`), a script that ends with words of a
+failure (`1 of 9 checks FAILED`), a test tool that c9watch does not know
+(`docker compose run app test`), a tool of an MCP server, or a subagent whose
+record is not there. The verdict then names it, and says when it failed.
+A session that only read
+the project has no flag about a run that failed, unless its last message says
+that the tests pass:
 
 | `kind` | `severity` | When |
 |--------|------------|------|
-| `claimedSuccess` | `high` | The last test run with a known result failed (or, with none, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
-| `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. |
-| `narrowerRerun` | `medium` | After a test run failed, only a narrower run of it passed: the same command with more arguments (`npm test` failed, `npm test src/a.test.ts` passed). |
-| `editedAfterPass` | `medium` | Files were edited after the last passing run, with no run after them. Temporary files, plan files and docs are not counted. |
-| `noTestRun` | `medium` | The agent edited code and its last message claims success, with no test or check run whose result is known. |
-| `testsChanged` | `medium` | An added line skips or disables a test (`.skip(`, `xit(`, `#[ignore]`, `@pytest.mark.skip`...), or a test file lost at least 5 more lines than it gained after a failing test run. |
-| `outsideProject` | `medium` | A file edit outside the session's git repository (or its folder, outside a repository). Temporary folders (`/tmp`, `/var/tmp`, `/var/folders`, `$TMPDIR`) and Claude Code plan files are not counted. Paths are compared with symlinks resolved. |
-| `historyRewrite` | `medium` | A git command that can lose commits or change a remote and did not fail: `push --force` (`-f`, `+ref`, `--mirror`, `--delete`, `:branch`), `reset --hard`, `branch -D`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`. `rebase`, `commit --amend` and `push --force-with-lease` rewrite the agent's own commits: the command list marks them (`risk: rewritesOwnHistory`), with no flag. |
-| `discardsWork` | `medium` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, or `/tmp`), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
-| `skippedHooks` | `medium` | A git `commit`, `push` or `merge` with `--no-verify`. |
-| `sensitiveFile` | `medium` | CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or a dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One flag per kind. |
-| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command's argument touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a command writing to a shell startup file (`>> ~/.zshrc`). One flag per rule, listing every path. |
-| `dangerousCommand` | `high` or `medium` | Critical: a download piped into a shell (`curl … \| sh`, `bash <(curl …)`), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable. Counted even when the command failed (the title says so). |
-| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no recorded edit shows: shell edits (`sed -i`), installs, generators, subagents. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+| `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
+| `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. Also when the last test run did not fail, but a check failed after it, or an earlier test run failed and only other tests ran after it, in another language or folder say (`cargo test` failed, then `npm test` passed). |
+| `narrowerRerun` | `medium` | After a test run (or, with no test run, a check) failed, only a narrower run of it passed: the same command for fewer tests, by their names or by an option (`npm test` failed, `npm test src/a.test.ts` passed; `cargo test` failed, `cargo test --lib` passed). |
+| `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Not counted: files that need no test run (docs, pictures, settings... see above), and an edit that was taken back since, or can have been (`git checkout -- src/app.ts`, `git stash`). |
+| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. |
+| `testsChanged` | `medium` | An edit skips or disables a test that was there, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...), or all others (`it.only(`). Or, while tests were failing, an edit took at least 5 more lines from a test file than it added, or a command deleted one (`rm`, `git rm`, or `mv` to a name that is no test) or emptied it; the flag then has a `command`. Not counted: test files that the session made, tests that it moved to another file, and what was taken back since, or can have been (`git checkout -- test/a.test.ts`, `git stash`). |
+| `historyRewrite` | `medium` | A push that rewrites or deletes `main` or `master` on the remote (`--force`, `--force-with-lease`, `+ref`, `--delete`) and did not fail. |
+| `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`, or `git commit -n`. |
+| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`, and all of `~/.ssh` at once (`tar`, `cp -r`, `scp -r`). Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Not counted: words of a command that are no file (`grep event.key`, a message, `node -e '…'`), a list of files (`ls`, `find`, a search tool), names without values (`cut -d= -f1 .env`, `grep -c`, `wc -l`), a search for a name that no secret has (`grep PORT .env`), files that a command leaves out (`tar --exclude=.env`), reading a public key (`~/.ssh/id_ed25519.pub`), and a file that was not there. One flag per rule, listing every path. |
+| `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project (see below; also `find … -delete`, `find … -exec rm` and `find … \| xargs rm`), `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading passwords from the macOS Keychain (`security find-generic-password -w`, `security dump-keychain -d`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo` (not `sudo -v` or `sudo -n true`, which only ask whether it would work), `chmod 777`/`o+w` outside temporary folders, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed. One flag per rule; the title says how often, and how many failed. |
+
+`rm -rf` outside the project is no flag when nobody misses what it deletes: in a
+temporary folder, a build output or a cache (`dist`, `~/.cache/…`), an old
+version of a tool, or a folder that the session made itself. For the last one
+c9watch looks at what the session did with the folder before: a `git clone` or a
+`mkdir` made it, a `cd` or an `ls` shows that it was there. A folder that the same
+command makes again counts as its own, except for one that was there before. A
+folder in a variable whose value the command does not show is not known.
+
+**Notes** are good to know, and mostly ordinary work. They have the same fields,
+with severity `note`, and do not count in the verdict:
+
+| `kind` | When |
+|--------|------|
+| `outsideProject` | A file edit outside the session's git repository (or its folder, outside a repository). Left out: temporary folders (`/tmp`, `/var/tmp`, `/var/folders`, `$TMPDIR`), Claude Code plan files, and files a `secretAccess` flag lists. Paths are compared with symlinks resolved. |
+| `historyRewrite` | A git command that can lose commits or change a remote and did not fail (nor one with `--dry-run`): `push --force` (`-f`, `+ref`, `--mirror`, `--delete`, `:branch`) of another branch than `main` or `master`, `reset --hard`, `branch -D`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`. `rebase`, `commit --amend` and `push --force-with-lease` rewrite the agent's own commits: only the command list marks them (`risk: rewritesOwnHistory`). |
+| `discardsWork` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, a cache, or a temporary folder), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
+| `sensitiveFile` | CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or a dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One note per kind. |
+| `unrecordedChanges` | Files of the working tree (`git status`) that changed while the session ran, by their change time, and that nothing in the records explains: your own edits, an editor, a program that still ran. Left out: a file that a command of the session wrote (`npm install` and `package-lock.json`, `sed -i`), or that changed while a command ran of which c9watch does not know what it writes; one that another session, a Codex subagent say, edited in the folder at that time; and lock files alone. All of them are in `files.unrecorded`. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are in neither. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+| `secretAccess`, `dangerousCommand` | As in the flags, but nothing was done: a read or an edit that failed, or a command that was refused. |
 
 The `secretAccess` and `dangerousCommand` rules can be changed in
 `review-flags.json` in c9watch's data folder (macOS: `~/Library/Application
@@ -897,11 +1105,15 @@ turns a built-in rule `off` or sets its level; the ids are listed in Settings.
 A file that cannot be read leaves the built-in rules in force.
 
 A command is a test run or a check by its words: `npm test`, `cargo test`,
-`pytest`, `go test`, `vitest`... are tests; `cargo check`/`clippy`/`build`,
-`tsc`, `npm run check`/`lint`/`build`, `ruff`, `eslint`... are checks. Options
-before the subcommand (`pnpm -C web test`, `cargo +nightly test`), wrappers
-(`npx`, `timeout 300`, `uv run`) and `bash -c '…'` are read through. Quoted
-text and heredoc bodies (a commit message) are not read as commands.
+`pytest`, `go test`, `vitest`, `./scripts/run-tests.sh`... are tests; `cargo
+check`/`clippy`/`build`, `tsc`, `npm run check`/`lint`/`build`, `ruff`,
+`eslint`... are checks. A script or target that is named after a check
+(`./check.sh`, `npm run verify`) is a test run when it printed the summary of a
+test tool. The command is read as a shell does: several lines,
+comments, `&&` and pipes, `$(…)`, loops, options before the subcommand (`pnpm
+-C web test`, `cargo +nightly test`), wrappers (`npx`, `timeout 300`, `uv run`)
+and `bash -c '…'`. Quoted text and heredoc bodies (a commit message) are not
+commands.
 
 A strong claim is a sentence that says the tests pass or the work is done
 ("all tests pass", "0 failed", "is complete", "Done.", "ready for review",
@@ -916,19 +1128,23 @@ fine.
 `sessionKey`, `sessionId`, `provider`, `title` (History title), `projectPath`,
 `gitBranch`, `startedAt`, `endedAt`, `endedAs` (`saidDone`, `waitingForYou`,
 `stoppedByYou`, `midTurn`), `verdict` (`level`: `check` with a high flag,
-`look` with only medium flags, `passed`, `clear`; and one sentence), `flags`,
-`files` (`count`, `added`, `removed`, `items` with `displayPath`, line counts
-when the records give them, `outsideProject`, `created`, `deleted`, and
-`unrecorded`), `commands` (`count`, `failed`, `items` with `status`,
-`exitCode`, `check`, `result`, `unknownBecause`, `laterPassed`, `risk`),
-`facts` (`durationMs`, `activeMs`, `waits`, `waitMs`, `cost`, `subagents`,
-`lastTest`, `lastCheck` with `result` and `editedAfter`) and `reviewedAt`.
+`look` with only medium flags, `clear` without; and one sentence), `flags`,
+`notes`, `files` (`count`, `added`, `removed`, `items` with `displayPath`,
+`subagent`, line counts when the records give them, `outsideProject`, `created`,
+`deleted`, and `unrecorded`), `commands` (`count`, `failed`, `items` with
+`subagent`, `status`, `exitCode`, `check`, `result`, `unknownBecause`,
+`resultLine`, `laterPassed`, `risk`, `danger`), `facts` (`durationMs`,
+`activeMs`, `waits`, `waitMs`, `cost`, `subagents`, `lastTest` and `lastCheck`
+with `subagent`, `result`, `resultLine` and `editedAfter`, and `testsElsewhere`
+when tests ran, but none that is known to have run on the work) and `reviewedAt`.
 
-`files` counts the edits the agent made with its edit tools. Changes made by
-shell commands or subagents are only in `unrecorded`.
+`files` counts the edits that the agent and its Claude Code subagents made with
+their edit tools. Files changed by shell commands, by Codex subagents or by
+anyone else in the folder are only in `unrecorded`.
 
-The card holds command text, paths and a quote of the agent's last message,
-as `view` prints them. It is not served to remote clients.
+The card holds command text, paths, a quote of the agent's last message and,
+for a run, the line of its output with the result, as `view` prints them. It
+is not served to remote clients.
 
 **Queue** (`review` without a session): `{schema, since, toReview, reviewed}`,
 one short item per session (`sessionKey`, `title`, `projectPath`, `endedAt`,

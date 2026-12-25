@@ -10,6 +10,7 @@
 	import { getSessionChanges, openDiffTool, openInEditor, getGitDiffTool } from '$lib/api';
 	import { diffAll, splitRows, toHunks } from '$lib/diff-hunks';
 	import { parseToolUse, pairToolCalls } from '$lib/tool-calls';
+	import { bySubagent } from '$lib/review-text';
 	import {
 		reviewToolPreferences,
 		saveReviewToolPreferences,
@@ -106,27 +107,36 @@
 		path: string;
 		absolutePath: string;
 		recorded: boolean;
+		/** Only a subagent edited it, as the card has it: `edits` is empty. */
+		subagent?: string;
 		outside: boolean;
 		change: FileChange | null;
 		edits: EditRef[];
-		/** Flags about the whole file. */
-		flags: ReviewFlag[];
+		/** What the card flags about the whole file. */
+		flags: string[];
 	}
 
 	function sameFile(recorded: string, absolute: string, relative: string): boolean {
 		return recorded === absolute || (!recorded.startsWith('/') && !recorded.startsWith('~') && (recorded === relative || recorded.replace(/^\.\//, '') === relative));
 	}
 
+	/** What a flag says of a file that was edited after its run. */
+	function editedAfterLabel(flag: ReviewFlag): string {
+		return flag.kind === 'editedAfterPass' ? 'Edited after the last passing test run' : 'Edited after the failing run';
+	}
+
 	function flagsOnEdit(edit: { seq: number; timestamp: string }, displayPath: string): string[] {
 		const out: string[] = [];
 		for (const flag of review.flags) {
-			if (flag.seq === edit.seq && ['testsChanged', 'outsideProject', 'sensitiveFile'].includes(flag.kind)) out.push(flag.title);
+			if (flag.seq === edit.seq && flag.kind === 'testsChanged') out.push(flag.title);
+			// One flag lists every sensitive file of its rule.
+			else if (flag.kind === 'secretAccess' && flag.paths?.includes(displayPath)) out.push(flag.title);
 			else if (
 				['editedAfterPass', 'claimedSuccess', 'endedOnFailure'].includes(flag.kind) &&
 				(flag.editedAfter ?? []).some((p) => p === displayPath || displayPath.endsWith(`/${p}`) || p.endsWith(`/${displayPath}`)) &&
 				edit.timestamp > flag.timestamp
 			) {
-				out.push(flag.kind === 'editedAfterPass' ? 'Edited after the last passing test run' : 'Edited after the failing run');
+				out.push(editedAfterLabel(flag));
 			}
 		}
 		return out;
@@ -139,8 +149,14 @@
 			edits
 				.filter((e) => e.kind === 'fileEdit' && sameFile(e.path, absolute, relative))
 				.map((e) => ({ seq: e.seq, timestamp: e.timestamp, callId: e.callId, flags: flagsOnEdit(e, display) }));
-		const fileFlags = (display: string) =>
-			review.flags.filter((f) => ['sensitiveFile', 'unrecordedChanges', 'testsChanged'].includes(f.kind) && (f.paths ?? (f.path ? [f.path] : [])).includes(display));
+		const fileFlags = (display: string, subagent?: string): string[] => {
+			const labels = review.flags.flatMap((f) => {
+				if (f.kind === 'testsChanged' && (f.paths ?? (f.path ? [f.path] : [])).includes(display)) return [f.title];
+				// This timeline has no edit of a subagent to put it on.
+				return subagent && f.editedAfter?.includes(display) ? [editedAfterLabel(f)] : [];
+			});
+			return [...new Set(labels)];
+		};
 		const seen = new Set<string>();
 		for (const change of changes?.files ?? []) {
 			const recordedFile = review.files.items.find((f) => sameFile(f.path, change.absolutePath, change.path));
@@ -152,10 +168,11 @@
 				path: change.path,
 				absolutePath: change.absolutePath,
 				recorded: change.recorded === true || recordedFile !== undefined,
+				subagent: recordedFile?.subagent,
 				outside: false,
 				change,
 				edits: editsOf(change.absolutePath, change.path, display),
-				flags: fileFlags(display)
+				flags: fileFlags(display, recordedFile?.subagent)
 			});
 		}
 		// Recorded files git does not show: outside the repository, or
@@ -168,10 +185,11 @@
 				path: file.displayPath,
 				absolutePath: file.path,
 				recorded: true,
+				subagent: file.subagent,
 				outside,
 				change: null,
 				edits: editsOf(file.path, file.displayPath, file.displayPath),
-				flags: fileFlags(file.displayPath)
+				flags: fileFlags(file.displayPath, file.subagent)
 			});
 		}
 		const rank = (item: Item) => (item.outside ? 2 : item.recorded ? 0 : 1);
@@ -480,7 +498,8 @@
 				{#if selected}
 					<div class="bar">
 						<b class="path" title={selected.path}><bdi>{selected.path}</bdi></b>
-						{#if selected.edits.length > 0}<span class="chip" title="Edits the agent made to this file">{selected.edits.length} edit{selected.edits.length === 1 ? '' : 's'}</span>{/if}
+						{#if selected.edits.length > 0}<span class="chip" title="Edits the agent made to this file">{selected.edits.length} edit{selected.edits.length === 1 ? '' : 's'}</span>
+						{:else if selected.subagent}<span class="chip" title={`${bySubagent(selected)}\nIts edits are in its own conversation.`}>subagent</span>{/if}
 						{#if selected.change?.dirtyBefore}<span class="chip warn" title="It had uncommitted changes when the session started: some lines may be yours.">changed before the session</span>{/if}
 						<span class="sp"></span>
 						{#if scope === 'session' && selected.change?.status === 'modified'}
@@ -513,8 +532,8 @@
 					{/if}
 					{#if notice}<div class="notice" class:bad={notice.bad} role="status">{notice.text}</div>{/if}
 					{#if selected.flags.length > 0}
-						{#each selected.flags as flag (flag.kind)}
-							<div class="note top">▲ {flag.title}</div>
+						{#each selected.flags as flag (flag)}
+							<div class="note top">▲ {flag}</div>
 						{/each}
 					{/if}
 
@@ -547,7 +566,7 @@
 								{@render unified(selected.change.hunks, notesByHunk.notes, false)}
 							{/if}
 						{:else}
-							<div class="note-line">{selected.outside ? 'Outside the repository: git has no diff for it. Pick an edit above.' : 'git shows no change left in this file.'}</div>
+							<div class="note-line">{selected.outside ? `Outside the repository: git has no diff for it.${selected.edits.length > 0 ? ' Pick an edit above.' : ''}` : 'git shows no change left in this file.'}</div>
 						{/if}
 					</div>
 				{:else}

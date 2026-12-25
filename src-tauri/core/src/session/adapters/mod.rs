@@ -32,6 +32,7 @@ use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
 use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::record_health::RecordHealth;
+use crate::session::review_subagents::SubagentActivity;
 use crate::session::source::{
     DetectedSession, DetectionDiagnostics, ProviderPayload, SessionIdentity, SessionProvider,
 };
@@ -471,6 +472,20 @@ pub trait ProviderAdapter: Sync {
         Err(crate::session::activity::not_supported(self.provider()))
     }
 
+    /// What the subagents of `session_id` did, as their own records tell it,
+    /// for the review card (`session::review_subagents`). `activity` is what
+    /// [`Self::activity`] gave for the session. Needs
+    /// [`Capabilities::review`].
+    fn subagents(
+        &self,
+        home: &Path,
+        session_id: &str,
+        activity: &RawActivity,
+    ) -> Vec<SubagentActivity> {
+        let _ = (home, session_id, activity);
+        Vec::new()
+    }
+
     /// The ids of the sessions under `home` whose activity can be read and
     /// that start with `prefix`, sorted and distinct. Lists names only and
     /// writes nothing. Needs [`Capabilities::activity`].
@@ -636,6 +651,25 @@ pub fn badge_label(provider: SessionProvider) -> &'static str {
 /// The capabilities of `provider`.
 pub fn capabilities(provider: SessionProvider) -> Capabilities {
     adapter(provider).capabilities()
+}
+
+/// The path of a `file://` URI.
+fn path_of_uri(uri: &str) -> Option<String> {
+    let path = uri.strip_prefix("file://")?.as_bytes();
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut at = 0;
+    while at < path.len() {
+        if path[at] == b'%' {
+            let hex = std::str::from_utf8(path.get(at + 1..at + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            bytes.push(path[at]);
+            at += 1;
+        }
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    path.starts_with('/').then_some(path)
 }
 
 #[cfg(test)]

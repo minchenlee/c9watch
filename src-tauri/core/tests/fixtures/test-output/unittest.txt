@@ -1,0 +1,76 @@
+######## exit 1: python3 -m unittest -v
+test_a (test_a.T.test_a) ... ok
+test_last (test_a.T.test_last) ... FAIL
+test_later (test_a.T.test_later) ... ok
+
+======================================================================
+FAIL: test_last (test_a.T.test_last)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/py-unittest/test_a.py", line 6, in test_last
+    def test_last(self): self.assertEqual(1 if M in ("fail", "all") else 2, 2)
+                         ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 2
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+FAILED (failures=1)
+######## exit 0: python3 -m unittest -v
+test_a (test_a.T.test_a) ... ok
+test_last (test_a.T.test_last) ... ok
+test_later (test_a.T.test_later) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK
+######## exit 1: python3 -m unittest
+E
+======================================================================
+ERROR: test_a (unittest.loader._FailedTest.test_a)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_a
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/unittest/loader.py", line 403, in _find_test_path
+    module = self._get_module_from_name(name)
+  File "/usr/local/lib/python3.13/unittest/loader.py", line 346, in _get_module_from_name
+    __import__(name)
+    ~~~~~~~~~~^^^^^^
+  File "/work/py-unittest/test_a.py", line 3, in <module>
+    if M == "broken": import nope_nope
+                      ^^^^^^^^^^^^^^^^
+ModuleNotFoundError: No module named 'nope_nope'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
+######## exit 1: python3 -m unittest
+.F.
+======================================================================
+FAIL: test_last (test_a.T.test_last)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/work/py-unittest/test_a.py", line 6, in test_last
+    def test_last(self): self.assertEqual(1 if M in ("fail", "all") else 2, 2)
+                         ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 2
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+FAILED (failures=1)
+######## exit 0: python3 -m unittest
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK
+######## exit 0: python3 -m unittest
+..s
+----------------------------------------------------------------------
+Ran 3 tests in 0.000s
+
+OK (skipped=1)

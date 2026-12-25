@@ -1,0 +1,79 @@
+######## exit 1: npx tap --disable-coverage --allow-empty-coverage
+TAP version 14
+1..1
+# Subtest: test/a.test.js
+    # Subtest: one
+        ok 1 - should be equal
+        1..1
+    ok 1 - one # time=4.394ms
+
+    # Subtest: two
+        not ok 1 - should be equal
+          ---
+          compare: ===
+[...]
+            -2
+            +1
+          ...
+
+        1..1
+    not ok 2 - two # time=31.356ms
+      ---
+      at:
+        fileName: test/a.test.js
+        lineNumber: 3
+        columnNumber: 3
+        typeName: Object
+      source: >
+        const t = require("tap"); const m = process.env.LABM;
+
+        t.test("one", t => { t.equal(1, m === "all" ? 2 : 1); t.end(); });
+
+        t.test("two", t => { t.equal(1, m === "fail" || m === "all" ? 2 : 1); t.end();
+        });
+
+        --^
+      ...
+
+    1..2
+    # time=65.685ms
+not ok 1 - test/a.test.js # time=65.685ms
+  ---
+  stdio: inherit
+  cwd: /work/tap-t
+  externalID: test/a.test.js
+  command: /usr/bin/node
+  args:
+    - --import=file:///work/tap-t/node_modules/@tapjs/typescript/dist/esm/import.mjs
+    - --import=file:///work/tap-t/node_modules/@tapjs/mock/dist/esm/import.mjs
+    - --enable-source-maps
+    - --import=file:///work/tap-t/node_modules/@tapjs/processinfo/dist/esm/import.mjs
+    - /work/tap-t/test/a.test.js
+  exitCode: 1
+  signal: null
+  ...
+
+# No coverage generated
+# { total: 2, pass: 1, fail: 1 }
+# time=2090.306ms
+######## exit 0: npx tap --disable-coverage --allow-empty-coverage
+TAP version 14
+1..1
+# Subtest: test/a.test.js
+    # Subtest: one
+        ok 1 - should be equal
+        1..1
+    ok 1 - one # time=3.318ms
+
+    # Subtest: two
+        ok 1 - should be equal
+        1..1
+    ok 2 - two # time=0.489ms
+
+    1..2
+    # time=34.828ms
+ok 1 - test/a.test.js # time=34.828ms
+
+# No coverage generated
+# { total: 2, pass: 2 }
+# time=1937.901ms

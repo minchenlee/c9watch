@@ -1,0 +1,48 @@
+######## exit 0: dotnet build
+MSBuild version 17.8.64+8859a167a for .NET
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  t -> /work/dn-t/t/bin/Debug/net8.0/t.dll
+
+Build succeeded.
+
+    2 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:06.51
+######## exit 1: dotnet test
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  t -> /work/dn-t/t/bin/Debug/net8.0/t.dll
+Test run for /work/dn-t/t/bin/Debug/net8.0/t.dll (.NETCoreApp,Version=v8.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.8.1 (x64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.93]     t.UnitTest1.Two [FAIL]
+  Failed t.UnitTest1.Two [1 ms]
+  Error Message:
+   Assert.True() Failure
+Expected: True
+Actual:   False
+  Stack Trace:
+     at t.UnitTest1.Two() in /work/dn-t/t/UnitTest1.cs:line 6
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+
+Failed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 44 ms - t.dll (net8.0)
+VSTEST_ARTIFACTS_DIRECTORY environment variable was not found, falling back to a user-private temporary directory. This is most likely caused by an outdated Microsoft.NET.Test.Sdk package reference in the test project.
+######## exit 0: dotnet test
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  t -> /work/dn-t/t/bin/Debug/net8.0/t.dll
+Test run for /work/dn-t/t/bin/Debug/net8.0/t.dll (.NETCoreApp,Version=v8.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.8.1 (x64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 16 ms - t.dll (net8.0)
+VSTEST_ARTIFACTS_DIRECTORY environment variable was not found, falling back to a user-private temporary directory. This is most likely caused by an outdated Microsoft.NET.Test.Sdk package reference in the test project.

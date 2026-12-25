@@ -1,0 +1,26 @@
+######## exit 1: npx eslint src
+
+/work/js-eslint-bad/src/a.js
+  1:7   warning  'unused' is assigned a value but never used  no-unused-vars
+  2:18  error    'nope' is not defined                        no-undef
+
+✖ 2 problems (1 error, 1 warning)
+######## exit 1: npm run lint
+
+> lab-eslint@1.0.0 lint
+> eslint src
+
+
+/work/js-eslint-bad/src/a.js
+  1:7   warning  'unused' is assigned a value but never used  no-unused-vars
+  2:18  error    'nope' is not defined                        no-undef
+
+✖ 2 problems (1 error, 1 warning)
+######## exit 0: npx eslint src
+
+/work/js-eslint-warn/src/a.js
+  1:7  warning  'unused' is assigned a value but never used  no-unused-vars
+
+✖ 1 problem (0 errors, 1 warning)
+######## exit 0: npx eslint src
+

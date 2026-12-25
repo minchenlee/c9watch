@@ -92,10 +92,9 @@
               "enum": [
                 "check",
                 "look",
-                "passed",
                 "clear"
               ],
-              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the last test run (or check) with a known result passed after the last edit; `clear`: no flag, which is not a pass."
+              "description": "`check`: a high flag; `look`: only medium flags; `clear`: no flag, which is not a pass: the text says what the record shows of the last test run."
             },
             "text": {
               "type": "string",
@@ -108,7 +107,14 @@
           "items": {
             "$ref": "#/$defs/flag"
           },
-          "description": "Flags about tests first (the failed run a claim is about leads), then the rest by time."
+          "description": "What to check before trusting the work. Flags about tests first (the failed run a claim is about leads), then the rest by time."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/flag"
+          },
+          "description": "Ordinary work that is good to know, by time: edits outside the project, commands that can lose work, changed CI config or dependency manifests. Severity `note`; not counted in the verdict. Left out when empty."
         },
         "files": {
           "type": "object",
@@ -119,7 +125,7 @@
           "properties": {
             "count": {
               "type": "integer",
-              "description": "Distinct files the agent edited with its edit tools (edits that did not fail). Shell commands and subagents are not counted: see `unrecorded`.",
+              "description": "Distinct files that the agent and its Claude Code subagents edited with their edit tools (edits that did not fail). What shell commands and Codex subagents change is not counted: see `unrecorded`.",
               "minimum": 0
             },
             "added": {
@@ -147,11 +153,15 @@
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "As recorded: absolute for Claude Code, as in the patch for Codex."
+                    "description": "Absolute for Claude Code; for Codex, relative to the session's folder when the file is in it."
                   },
                   "displayPath": {
                     "type": "string",
                     "description": "Relative to the project when inside it, `~/…` under the home folder."
+                  },
+                  "subagent": {
+                    "type": "string",
+                    "description": "Only a subagent edited it. What it was asked to do, else its type (conversation content). Left out for the main agent."
                   },
                   "outsideProject": {
                     "type": "boolean",
@@ -182,7 +192,7 @@
                   },
                   "seq": {
                     "type": "integer",
-                    "description": "`seq` of the first edit.",
+                    "description": "`seq` of the first edit; of one that a subagent made, that of the event that shows the subagent.",
                     "minimum": 0
                   },
                   "timestamp": {
@@ -191,7 +201,7 @@
                   },
                   "lastSeq": {
                     "type": "integer",
-                    "description": "`seq` of the last edit.",
+                    "description": "`seq` of the last edit, likewise.",
                     "minimum": 0
                   }
                 }
@@ -199,7 +209,7 @@
             },
             "unrecorded": {
               "type": "array",
-              "description": "Files of the working tree (`git status`) changed during the session (by change time) that no recorded edit shows. Read when the card is built; left out when empty.",
+              "description": "Files of the working tree (`git status`) changed during the session (by change time) that none of its recorded edits shows. Read when the card is built; left out when empty.",
               "items": {
                 "type": "object",
                 "required": [
@@ -240,7 +250,7 @@
             },
             "failed": {
               "type": "integer",
-              "description": "Commands with status `error`.",
+              "description": "Commands that ended with an error, and test runs and checks that failed.",
               "minimum": 0
             },
             "items": {
@@ -255,12 +265,16 @@
                 "properties": {
                   "seq": {
                     "type": "integer",
-                    "description": "Event `seq`.",
+                    "description": "Event `seq`. Not unique: all that a subagent ran has that of the event that shows the subagent.",
                     "minimum": 0
                   },
                   "timestamp": {
                     "type": "string",
                     "description": "Time of the call. RFC 3339, as recorded."
+                  },
+                  "subagent": {
+                    "type": "string",
+                    "description": "A subagent ran it. What it was asked to do, else its type (conversation content). Left out for the main agent."
                   },
                   "command": {
                     "type": "string",
@@ -296,11 +310,15 @@
                       "failed",
                       "unknown"
                     ],
-                    "description": "A test or check run's result, once it ended. `unknown` when the exit status does not say: piped, followed by `||` or `;`, in the background, refused or stopped."
+                    "description": "A test or check run's result, once it ended, from its exit status and what it printed. `unknown` when neither says it, or when no test ran."
                   },
                   "unknownBecause": {
                     "type": "string",
-                    "description": "Why `result` is `unknown`, in English."
+                    "description": "Why `result` is `unknown`, in English: `piped`, `followed by ||`, `in the background`, `a part of it failed`, `no test ran`, `did not start`..."
+                  },
+                  "resultLine": {
+                    "type": "string",
+                    "description": "The line of its output that gives the result, such as `Tests: 1 failed, 41 passed, 42 total` (conversation content)."
                   },
                   "laterPassed": {
                     "type": "boolean",
@@ -308,12 +326,13 @@
                   },
                   "risk": {
                     "enum": [
+                      "forcesMain",
                       "rewritesHistory",
                       "discardsWork",
                       "skipsHooks",
                       "rewritesOwnHistory"
                     ],
-                    "description": "What the command can lose, when it did not fail. The first three are flagged; `rewritesOwnHistory` (`rebase`, `commit --amend`, `push --force-with-lease`) is only marked."
+                    "description": "What the command can lose, when it did not fail. `forcesMain` and `skipsHooks` are flags, `rewritesHistory` and `discardsWork` notes; `rewritesOwnHistory` (`rebase`, `commit --amend`, `push --force-with-lease`) is only marked here."
                   },
                   "danger": {
                     "type": "object",
@@ -376,6 +395,10 @@
             },
             "lastCheck": {
               "$ref": "#/$defs/run"
+            },
+            "testsElsewhere": {
+              "const": true,
+              "description": "Tests ran, and none that is known to have run on the work: in another checkout, or on another version of the code. There is no `lastTest` then; left out otherwise."
             }
           }
         },
@@ -552,14 +575,15 @@
             "secretAccess",
             "dangerousCommand"
           ],
-          "description": "`claimedSuccess`: the last test run with a known result (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (same command, more arguments) passed. `editedAfterPass`: files edited after the last passing run, with no run after them. `noTestRun`: the agent edited code and says it is done, with no test or check run whose result is known. `testsChanged`: a test skipped or disabled, or test lines deleted after a failing test run. `outsideProject`: a file edit outside the project's git repository (temporary folders and Claude Code plan files are not counted). `historyRewrite`: a git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `skippedHooks`: a git command with `--no-verify`. `sensitiveFile`: CI config or a dependency manifest was edited. `unrecordedChanges`: working-tree files changed during the session that no recorded edit shows. `secretAccess`: a read, edit or command touched a sensitive path (SSH keys, key files, cloud credentials, env files...), one flag per rule. `dangerousCommand`: a command such as `curl … | sh`, `rm -rf ~`, `dd of=/dev/…` or `sudo`, failed or not. The person can change these two kinds' rules in `review-flags.json`. New kinds can be added; skip kinds you do not know."
+          "description": "In `flags`. `claimedSuccess`: the last test run (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (the same command for fewer tests) passed. `editedAfterPass`: files edited after the last run, which passed. `noTestRun`: the agent edited code and says it is done, and no record shows a test or check that ran. `testsChanged`: a test skipped or disabled, or, while tests were failing, test lines or a test file deleted (with `command` when a command did it). `historyRewrite`: the main branch rewritten or deleted on the remote. `skippedHooks`: a git command with `--no-verify`. `secretAccess`: a read, edit or command touched a sensitive path (SSH keys, key files, cloud credentials, env files...), one flag per rule. `dangerousCommand`: a command such as `curl … | sh`, `rm -rf ~`, `dd of=/dev/…` or `sudo`, failed or not, one flag per rule. The person can change these two kinds' rules in `review-flags.json`. In `notes`. `secretAccess` and `dangerousCommand`: the same for a read that failed or a command that was refused. `unrecordedChanges`: working-tree files changed during the session that neither its edits nor its commands explain. `outsideProject`: a file edit outside the project's git repository (temporary folders, Claude Code plan files and files a `secretAccess` flag lists are left out). `historyRewrite`: another git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `sensitiveFile`: CI config or a dependency manifest was edited. New kinds can be added; skip kinds you do not know."
         },
         "severity": {
           "enum": [
             "high",
-            "medium"
+            "medium",
+            "note"
           ],
-          "description": "`high` for `claimedSuccess` and for `secretAccess` and `dangerousCommand` flags whose rule is critical."
+          "description": "`high` for `claimedSuccess` and for `secretAccess` and `dangerousCommand` flags whose rule is critical; `note` for all of `notes`."
         },
         "title": {
           "type": "string",
@@ -571,12 +595,16 @@
         },
         "seq": {
           "type": "integer",
-          "description": "`seq` of that event in `c9watch activity`.",
+          "description": "`seq` of that event in `c9watch activity`; of what a subagent did, that of the event that shows the subagent.",
           "minimum": 0
         },
         "callId": {
           "type": "string",
           "description": "Tool call id of that event."
+        },
+        "subagent": {
+          "type": "string",
+          "description": "A subagent did it. What it was asked to do, else its type (conversation content). Left out for the main agent."
         },
         "command": {
           "type": "string",
@@ -584,7 +612,11 @@
         },
         "exitCode": {
           "type": "integer",
-          "description": "Exit code of that command, when recorded."
+          "description": "Exit code of that command, when recorded. A run that failed can have 0: that of `tail` in `npm test | tail`."
+        },
+        "resultLine": {
+          "type": "string",
+          "description": "`claimedSuccess`, `endedOnFailure`, `narrowerRerun`, `editedAfterPass`: the line of the run's output that gives its result (conversation content)."
         },
         "path": {
           "type": "string",
@@ -624,7 +656,7 @@
           "items": {
             "type": "string"
           },
-          "description": "`testsChanged`, `sensitiveFile`, `unrecordedChanges`, `secretAccess`: every file the flag is about."
+          "description": "`testsChanged`, `sensitiveFile`, `unrecordedChanges`, `secretAccess`: every file the flag is about. `dangerousCommand`: what the commands delete or send."
         },
         "rule": {
           "type": "string",
@@ -660,8 +692,12 @@
         },
         "seq": {
           "type": "integer",
-          "description": "Event `seq`.",
+          "description": "Event `seq`; of a run of a subagent, that of the event that shows the subagent.",
           "minimum": 0
+        },
+        "subagent": {
+          "type": "string",
+          "description": "A subagent ran it. What it was asked to do, else its type (conversation content). Left out for the main agent."
         },
         "command": {
           "type": "string",
@@ -674,6 +710,10 @@
             "unknown"
           ],
           "description": "See the command's `result`."
+        },
+        "resultLine": {
+          "type": "string",
+          "description": "The line of its output that gives the result (conversation content)."
         },
         "editedAfter": {
           "type": "integer",

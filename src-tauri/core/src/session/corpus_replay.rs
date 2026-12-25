@@ -543,6 +543,45 @@ fn codex_record_replays_to_the_expected_status() {
     corpus.assert_conversation(&types);
 }
 
+/// Codex compresses a rollout it has not written for a week
+/// (`rollout_file`). Every reader of past sessions says about it what it
+/// said before.
+#[test]
+fn a_compressed_codex_record_reads_the_same_everywhere() {
+    use super::{activity, codex, codex_archive, cost, history, review, rollout_file};
+    let corpus = Corpus::load("codex");
+    let tmp = tempfile::tempdir().unwrap();
+    let staged = corpus.stage(tmp.path());
+    let home = staged.home.as_path();
+    let id = corpus.str("sessionId");
+    let read = || {
+        let entries = history::get_history_in(home).unwrap();
+        let hits = history::deep_search_under(home, "redacted text 9", false, false).unwrap();
+        let costs = cost::codex_cost_records(home);
+        assert_eq!((entries.len(), hits.len()), (1, 1));
+        assert!(!costs.is_empty());
+        let conversation = codex::find_codex_conversation_under_with_progress(
+            &codex_archive::default_sessions_root(home),
+            id,
+            true,
+            &mut |_, _| {},
+        );
+        serde_json::json!({
+            "history": entries,
+            "search": hits,
+            "cost": costs,
+            "conversation": conversation.unwrap(),
+            "activity": activity::session_activity_in(home, id, SessionProvider::Codex).unwrap(),
+            "review": review::session_review_in(home, id, SessionProvider::Codex).unwrap(),
+            "ids": super::codex_session_ids(home, &id[..8]),
+        })
+    };
+    let plain = read();
+    let compressed = rollout_file::test_support::compress_for_test(&staged.record);
+    assert!(compressed.exists() && !staged.record.exists());
+    assert_eq!(read(), plain);
+}
+
 // ── Cursor ──────────────────────────────────────────────────────────
 
 #[test]

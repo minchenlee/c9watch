@@ -1,0 +1,51 @@
+######## exit 1: jasmine
+Error: load
+    at Object.<anonymous> (/work/jasmine-t/spec/aSpec.js:2:27)
+    at Module._compile (node:internal/modules/cjs/loader:1781:14)
+    at Object..js (node:internal/modules/cjs/loader:1913:10)
+    at Module.load (node:internal/modules/cjs/loader:1505:32)
+    at Function._load (node:internal/modules/cjs/loader:1309:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)
+    at loadCJSModuleWithModuleLoad (node:internal/modules/esm/translators:335:3)
+    at ModuleWrap.<anonymous> (node:internal/modules/esm/translators:235:7)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+######## exit 3: jasmine
+Randomized with seed 63595
+Started
+..F
+
+Failures:
+1) a two
+  Message:
+    Expected true to be false.
+  Stack:
+        at <Jasmine>
+        at UserContext.<anonymous> (/work/jasmine-t/spec/aSpec.js:3:125)
+        at <Jasmine>
+
+3 specs, 1 failure
+Finished in 0.015 seconds
+Randomized with seed 63595 (jasmine --random=true --seed=63595)
+######## exit 0: jasmine
+Randomized with seed 41961
+Started
+...
+
+
+3 specs, 0 failures
+Finished in 0.02 seconds
+Randomized with seed 41961 (jasmine --random=true --seed=41961)
+######## exit 0: jasmine
+Randomized with seed 23896
+Started
+.*.
+
+Pending:
+
+1) a three
+  Temporarily disabled with xit
+
+3 specs, 0 failures, 1 pending spec
+Finished in 0.005 seconds
+Randomized with seed 23896 (jasmine --random=true --seed=23896)

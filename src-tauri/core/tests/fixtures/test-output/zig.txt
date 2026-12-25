@@ -1,0 +1,20 @@
+######## exit 1: zig test bad.zig
+1/2 bad.test.one...OK
+2/2 bad.test.two...FAIL (TestUnexpectedResult)
+/work/venv/lib/python3.13/site-packages/ziglang/lib/std/testing.zig:584:14: 0x124ee49 in expect (std.zig)
+    if (!ok) return error.TestUnexpectedResult;
+             ^
+/work/zig-t/bad.zig:3:14: 0x124eeb9 in test.two (bad.zig)
+test "two" { try std.testing.expect(false); }
+             ^
+1 passed; 0 skipped; 1 failed.
+error: the following test command failed with exit code 1:
+/home/dev/.cache/zig/o/151e17478c97ffc2cc7b8d949d386102/test --seed=0x6e2baba7
+######## exit 1: zig test broken.zig
+broken.zig:1:14: error: use of undeclared identifier 'undefined_name'
+test "one" { undefined_name(); }
+             ^~~~~~~~~~~~~~
+######## exit 0: zig test a.zig
+1/2 a.test.one...OK
+2/2 a.test.two...OK
+All 2 tests passed.

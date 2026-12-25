@@ -1,0 +1,24 @@
+######## exit 0: npx biome check src
+src/a.js:1:7 lint/correctness/noUnusedVariables  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ! This variable unused is unused.
+
+  > 1 │ const unused = 1;
+      │       ^^^^^^
+    2 │ export const a = nope + 1;
+    3 │
+
+  i Unused variables are often the result of typos, incomplete refactors, or other sources of bugs.
+
+  i Unsafe fix: If this is intentional, prepend unused with an underscore.
+
+    1   │ - const·unused·=·1;
+      1 │ + const·_unused·=·1;
+    2 2 │   export const a = nope + 1;
+    3 3 │
+
+
+Checked 1 file in 15ms. No fixes applied.
+Found 1 warning.
+######## exit 0: npx biome check src
+Checked 1 file in 3ms. No fixes applied.

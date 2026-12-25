@@ -12,6 +12,7 @@ use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::parser::{message_rows_with_progress, MessageRow};
 use crate::session::record_health::{describe, RecordHealth};
+use crate::session::review_subagents::SubagentActivity;
 use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use crate::session::{find_claude_session_file_under, MessageType};
 use enrich::enrich_claude_transcript;
@@ -19,6 +20,7 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(crate) mod activity;
+mod bash;
 pub(crate) mod enrich;
 mod index;
 
@@ -166,6 +168,15 @@ impl ProviderAdapter for ClaudeCodeAdapter {
 
     fn activity(&self, home: &Path, session_id: &str) -> Result<RawActivity, String> {
         activity::extract(home, session_id)
+    }
+
+    fn subagents(
+        &self,
+        home: &Path,
+        session_id: &str,
+        activity: &RawActivity,
+    ) -> Vec<SubagentActivity> {
+        activity::subagents(home, session_id, activity)
     }
 
     fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {

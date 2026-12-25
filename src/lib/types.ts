@@ -709,7 +709,7 @@ export interface ActivityFileEditEvent extends ActivityEventBase {
   kind: 'fileEdit';
   tool: string;
   op: ActivityFileOp;
-  /** As recorded: absolute for Claude Code, as written in the patch for Codex. */
+  /** Absolute for Claude Code; for Codex, relative to the session's folder when the file is in it. */
   path: string;
   /** For a move, the old path. */
   fromPath?: string;
@@ -803,17 +803,21 @@ export interface SessionReview {
   startedAt?: string;
   endedAt?: string;
   endedAs: 'saidDone' | 'waitingForYou' | 'stoppedByYou' | 'midTurn';
-  /** `passed`: no flag and the last test run passed after the last edit;
-   *  `clear`: no flag, which is not a pass. */
-  verdict: { level: 'check' | 'look' | 'passed' | 'clear'; text: string };
+  /** `clear`: no flag, which is not a pass: the text says what the record
+   *  shows of the last test run. */
+  verdict: { level: 'check' | 'look' | 'clear'; text: string };
   flags: ReviewFlag[];
+  /** What the person may want to know about: edits outside the project,
+   *  commands that can lose work, files that changed without a record. Not
+   *  counted in the verdict. */
+  notes?: ReviewFlag[];
   files: {
     count: number;
     added?: number;
     removed?: number;
     items: ReviewChangedFile[];
-    /** Working-tree files changed during the session that no recorded
-     *  edit shows (`git status`, by change time). */
+    /** Working-tree files changed during the session that none of its
+     *  recorded edits shows (`git status`, by change time). */
     unrecorded?: ReviewUnrecordedFile[];
   };
   commands: { count: number; failed: number; items: ReviewCommand[] };
@@ -826,6 +830,9 @@ export interface SessionReview {
     subagents: number;
     lastTest?: ReviewLastRun;
     lastCheck?: ReviewLastRun;
+    /** Tests ran, and none that is known to have run on the work: in another
+     *  checkout, or on another version of the code. No `lastTest` then. */
+    testsElsewhere?: true;
   };
   reviewedAt?: string;
   /** In the queue: the tree of related sessions it shares with another
@@ -851,14 +858,20 @@ export type ReviewFlagKind =
 
 export interface ReviewFlag {
   kind: ReviewFlagKind | (string & {});
-  severity: 'high' | 'medium';
+  /** `note`: in `notes`, not a warning. */
+  severity: 'high' | 'medium' | 'note';
   title: string;
   timestamp: string;
-  /** `seq` of the event in the session's activity. */
+  /** `seq` of the event in the session's activity; of what a subagent did,
+   *  that of the event that shows the subagent. Not unique. */
   seq: number;
   callId?: string;
+  /** A subagent did it: what it was asked to do, else its type. */
+  subagent?: string;
   command?: string;
   exitCode?: number;
+  /** The line of the run's output that gives its result. */
+  resultLine?: string;
   /** `narrowerRerun`: the failed run. */
   earlierCommand?: string;
   path?: string;
@@ -878,6 +891,8 @@ export interface ReviewFlag {
 export interface ReviewChangedFile {
   path: string;
   displayPath: string;
+  /** Only a subagent edited it: what that one was asked to do, else its type. */
+  subagent?: string;
   outsideProject?: boolean;
   created?: boolean;
   deleted?: boolean;
@@ -898,17 +913,23 @@ export interface ReviewUnrecordedFile {
 export type ReviewRunResult = 'passed' | 'failed' | 'unknown';
 
 export interface ReviewCommand {
+  /** Not unique: see `ReviewFlag`. */
   seq: number;
   timestamp: string;
+  /** A subagent ran it: what it was asked to do, else its type. */
+  subagent?: string;
   command?: string;
   status?: ActivityStatus;
   exitCode?: number;
   durationMs?: number;
   check?: 'test' | 'check';
   result?: ReviewRunResult;
+  /** Why `result` is `unknown`, in English. */
   unknownBecause?: string;
+  /** The line of its output that gives the result. */
+  resultLine?: string;
   laterPassed?: boolean;
-  risk?: 'rewritesHistory' | 'discardsWork' | 'skipsHooks' | 'rewritesOwnHistory';
+  risk?: 'forcesMain' | 'rewritesHistory' | 'discardsWork' | 'skipsHooks' | 'rewritesOwnHistory';
   /** The strongest danger rule the command matches. */
   danger?: { level: DangerLevel; title: string };
 }
@@ -953,7 +974,11 @@ export interface ReviewLastRun {
   result?: ReviewRunResult;
   timestamp: string;
   seq: number;
+  /** A subagent ran it: what it was asked to do, else its type. */
+  subagent?: string;
   command?: string;
+  /** The line of its output that gives the result. */
+  resultLine?: string;
   /** Files edited after the run. */
   editedAfter?: number;
 }

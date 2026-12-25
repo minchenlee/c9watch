@@ -1,0 +1,5 @@
+######## exit 1: mypy a.py
+a.py:3: error: Unsupported operand types for + ("int" and "str")  [operator]
+Found 1 error in 1 file (checked 1 source file)
+######## exit 0: mypy a.py
+Success: no issues found in 1 source file

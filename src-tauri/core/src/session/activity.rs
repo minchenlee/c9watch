@@ -97,10 +97,14 @@
 //! cleaned and cut like the other texts, and [`compact`] keeps it. The
 //! timeline is not served to remote clients.
 
+use super::git_output::GitSaid;
+use super::review::RunResult;
+use super::review_runs::RunOutcome;
 use super::sanitize::{strip_system_tags, truncate_chars};
+use super::skipped_tests::EditedLines;
 use super::source::{SessionIdentity, SessionProvider};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// Version of the `activity` output. Bump only for breaking changes; new
@@ -278,8 +282,8 @@ pub enum ActivityDetail {
     FileEdit {
         tool: String,
         op: FileOp,
-        /// As recorded: absolute for Claude Code, as written in the patch
-        /// for Codex. For a move, the new path.
+        /// Absolute for Claude Code; for Codex, relative to the session's
+        /// folder when the file is in it. For a move, the new path.
         path: String,
         /// For a move, the old path.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,6 +449,12 @@ pub struct RawActivity {
 pub struct ReviewFacts {
     /// The git branch the session last recorded.
     pub git_branch: Option<String>,
+    /// The git branch a command started on, by the command's call id, where
+    /// the records give one.
+    pub branches: Vec<(String, String)>,
+    /// The folders the agent worked in, each with the time it is first
+    /// recorded (RFC 3339), in time order.
+    pub folders: Vec<(String, String)>,
     /// The last text the agent wrote (not a subagent's), as recorded.
     pub last_agent_message: Option<AgentMessage>,
     /// Lines added and removed by one tool call on one file, when the
@@ -453,10 +463,100 @@ pub struct ReviewFacts {
     /// Exit code of a command, by the command's call id, when the records
     /// give one.
     pub exit_codes: Vec<(String, i64)>,
-    /// Call ids of commands that did not run to their end where the record
-    /// can see it: started in the background, or refused, blocked or
-    /// interrupted. Their exit status says nothing about the command.
-    pub unfinished: Vec<String>,
+    /// The result of a test run or a check, by the command's call id: read
+    /// from how the command ended and from what it printed. The output
+    /// itself is not kept.
+    pub runs: Vec<(String, RunOutcome)>,
+    /// What else the records say about a command, by its call id. Left out
+    /// where they say nothing of it.
+    pub commands: HashMap<String, CommandFacts>,
+    /// When a tool call that changed files ended (RFC 3339), by its call id,
+    /// where the records say: one that waits for a permission ends later.
+    pub edits_ended: HashMap<String, String>,
+    /// The calls that started a subagent in a git worktree of its own.
+    pub own_worktrees: HashSet<String>,
+}
+
+/// What the records say about a command beyond its text, its status and its
+/// duration.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CommandFacts {
+    /// The folder it started in, when that is not the one the agent works
+    /// in: absolute, or from there.
+    pub folder: Option<String>,
+    /// It was refused: nothing ran.
+    pub refused: bool,
+    /// It went on in the background.
+    pub background: bool,
+    /// What git printed about the files that it changed.
+    pub git: Vec<GitSaid>,
+    /// Files that `rm`, `mv` or `sed` was given and that were not there.
+    pub not_there: Vec<String>,
+    /// Scripts that it was to start and that were not there.
+    pub no_script: Vec<String>,
+    /// Files that it was to read and that were not there, as its output names
+    /// them.
+    pub missing: Vec<String>,
+    /// It is no known test run, and its output shows the result of one.
+    pub shows_tests: Option<RunResult>,
+    /// It is no known run, and its output ends with words of a failure: `1 of
+    /// 812 checks FAILED`.
+    pub says_failed: bool,
+}
+
+impl CommandFacts {
+    /// Whether the file at `path` was not there to read.
+    pub(crate) fn is_missing(&self, path: &str) -> bool {
+        self.missing.iter().any(|missing| {
+            let mut name = missing.as_str();
+            while let Some(rest) = name.strip_prefix("./").or(name.strip_prefix("../")) {
+                name = rest;
+            }
+            Path::new(path).ends_with(name)
+        })
+    }
+}
+
+impl ReviewFacts {
+    /// Keeps the result of the command `call_id`, with what is known of it
+    /// already: a run in the background has a result when it starts, one
+    /// when it ends, and one each time the agent looks at its output.
+    pub(crate) fn set_run(&mut self, call_id: &str, outcome: Option<RunOutcome>) {
+        let Some(outcome) = outcome else {
+            return;
+        };
+        match self.runs.iter_mut().find(|(id, _)| id == call_id) {
+            Some((_, kept)) => *kept = kept.clone().updated(outcome),
+            None => self.runs.push((call_id.to_string(), outcome)),
+        }
+    }
+
+    /// Adds what a record says about the command `call_id`: of one with
+    /// several records, the last says how it went.
+    pub(crate) fn add_command(&mut self, call_id: &str, facts: CommandFacts) {
+        if facts == CommandFacts::default() && !self.commands.contains_key(call_id) {
+            return;
+        }
+        let kept = self.commands.entry(call_id.to_string()).or_default();
+        let folder = facts.folder.or(kept.folder.take());
+        *kept = CommandFacts { folder, ..facts };
+    }
+
+    /// The agent works in `folder` at `timestamp`, the latest so far.
+    pub(crate) fn set_folder(&mut self, timestamp: &str, folder: &str) {
+        if self.folders.last().is_none_or(|(_, last)| last != folder) {
+            self.folders
+                .push((timestamp.to_string(), folder.to_string()));
+        }
+    }
+
+    /// Keeps the exit code of the command `call_id`.
+    pub(crate) fn set_exit_code(&mut self, call_id: &str, code: i64) {
+        match self.exit_codes.iter_mut().find(|(id, _)| id == call_id) {
+            Some((_, kept)) => *kept = code,
+            None => self.exit_codes.push((call_id.to_string(), code)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -473,36 +573,70 @@ pub struct LineCount {
     pub path: String,
     pub added: u32,
     pub removed: u32,
-    /// Added lines that skip or disable a test ([`skips_a_test`]).
-    pub skips: u32,
+    /// Tests that are now skipped or disabled, less those that no longer are
+    /// ([`super::skipped_tests`]).
+    pub skips: i32,
+    /// The text that was changed and what became of it, each as one number:
+    /// see `EditedLines::sides`.
+    pub sides: Option<(u64, u64)>,
+    /// The same without what is around it: see `EditedLines::parts`.
+    pub parts: Option<(u64, u64)>,
+    /// The names of the tests and functions that it took away, and of those
+    /// that it wrote, each as one number: see `EditedLines::moved`.
+    pub moved: (Vec<u64>, Vec<u64>),
+    /// The same of the tests that run: see `EditedLines::tests`.
+    pub tests: (Vec<u64>, Vec<u64>),
+    /// Whether other tests can run now: see `EditedLines::chooses`.
+    pub chooses: bool,
+    pub before: Before,
 }
 
-/// Whether an added source line skips or disables a test: `.skip(`,
-/// `xit(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...
-pub fn skips_a_test(line: &str) -> bool {
-    let line = line.trim();
-    if line.starts_with("//") && !line.contains("skip") {
-        return false;
+/// What was in a file before an edit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Before {
+    /// The edit shows all that it takes away.
+    #[default]
+    Shown,
+    /// There was no file: the lines that it adds are all of it.
+    Nothing,
+    /// So too, if there was none. The record would not say.
+    Unsaid,
+}
+
+impl LineCount {
+    pub(crate) fn new(call_id: Option<&str>, path: &str, lines: &EditedLines) -> Self {
+        Self {
+            call_id: call_id.map(str::to_string),
+            path: path.to_string(),
+            added: lines.added,
+            removed: lines.removed,
+            skips: lines.skips(),
+            sides: lines.sides(),
+            parts: lines.parts(),
+            moved: lines.moved(),
+            tests: lines.tests(),
+            chooses: lines.chooses(),
+            before: lines.before,
+        }
     }
-    [
-        ".skip(",
-        ".skip`",
-        ".todo(",
-        "xit(",
-        "xdescribe(",
-        "xtest(",
-        "#[ignore",
-        "@pytest.mark.skip",
-        "@pytest.mark.xfail",
-        "@unittest.skip",
-        "pytest.skip(",
-        "t.skip(",
-        "@disabled",
-        "@ignore",
-        "skip: true",
-    ]
-    .iter()
-    .any(|marker| line.to_ascii_lowercase().contains(marker))
+
+    /// Adds what the same call did elsewhere in the file.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.added += other.added;
+        self.removed += other.removed;
+        self.skips += other.skips;
+        // Neither is all that it did.
+        self.sides = None;
+        self.parts = None;
+        self.moved.0.extend(&other.moved.0);
+        self.moved.1.extend(&other.moved.1);
+        self.tests.0.extend(&other.tests.0);
+        self.tests.1.extend(&other.tests.1);
+        self.chooses |= other.chooses;
+        if self.before == Before::Shown {
+            self.before = other.before;
+        }
+    }
 }
 
 /// One fact from the records.
@@ -782,6 +916,20 @@ pub(crate) fn assemble(
     session_id: &str,
     raw: RawActivity,
 ) -> SessionActivity {
+    assemble_with_commands(provider, session_id, raw).0
+}
+
+/// The commands of a session as recorded, by the `seq` of their event.
+pub(crate) type CommandTexts = std::collections::HashMap<u32, String>;
+
+/// [`assemble`], and the commands as they were recorded. An event holds one
+/// line of a command and at most [`COMMAND_MAX_CHARS`] characters: enough to
+/// show, not to tell what the command does.
+pub(crate) fn assemble_with_commands(
+    provider: SessionProvider,
+    session_id: &str,
+    raw: RawActivity,
+) -> (SessionActivity, CommandTexts) {
     // Stable order: time, then the order the extractor read them in. An
     // unreadable time takes the time of the event before it.
     let mut last_millis = i64::MIN;
@@ -799,6 +947,8 @@ pub(crate) fn assemble(
     ordered.sort_by_key(|(millis, index, _)| (*millis, *index));
 
     let mut events: Vec<ActivityEvent> = Vec::with_capacity(ordered.len());
+    // The recorded command of each event, at the same index.
+    let mut texts: Vec<Option<String>> = Vec::with_capacity(ordered.len());
     let mut waiting = Waiting::No;
     fn push(
         events: &mut Vec<ActivityEvent>,
@@ -836,6 +986,7 @@ pub(crate) fn assemble(
                             call_id: None,
                         };
                         events.insert(*slot, wait);
+                        texts.insert(*slot, None);
                     }
                 }
                 waiting = Waiting::No;
@@ -867,7 +1018,7 @@ pub(crate) fn assemble(
                 recorded_as,
             } => {
                 waiting = Waiting::No;
-                let (command, truncated) = match text.map(|text| command_line(&text)) {
+                let (command, truncated) = match text.as_deref().map(command_line) {
                     Some((line, truncated)) if !line.is_empty() => (Some(line), truncated),
                     _ => (None, false),
                 };
@@ -882,6 +1033,7 @@ pub(crate) fn assemble(
                     recorded_as,
                 };
                 push(&mut events, timestamp, call_id, detail);
+                texts.push(text);
             }
             RawKind::Subagent {
                 agent_type,
@@ -958,11 +1110,17 @@ pub(crate) fn assemble(
                 push(&mut events, timestamp, call_id, detail);
             }
         }
+        texts.resize(events.len(), None);
     }
 
     for (seq, event) in events.iter_mut().enumerate() {
         event.seq = seq as u32;
     }
+    let commands: CommandTexts = events
+        .iter()
+        .zip(texts)
+        .filter_map(|(event, text)| Some((event.seq, text?)))
+        .collect();
 
     let mut summary = ActivitySummary {
         started_at: raw
@@ -1002,7 +1160,7 @@ pub(crate) fn assemble(
     }
     summary.files_changed = files.into_iter().collect();
 
-    SessionActivity {
+    let activity = SessionActivity {
         schema: ACTIVITY_SCHEMA,
         session_key: SessionIdentity::new(provider, session_id).key(),
         session_id: session_id.to_string(),
@@ -1011,7 +1169,8 @@ pub(crate) fn assemble(
         summary,
         events,
         source_gone: false,
-    }
+    };
+    (activity, commands)
 }
 
 // ── Test support ────────────────────────────────────────────────────

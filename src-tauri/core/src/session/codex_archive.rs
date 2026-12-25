@@ -1,4 +1,5 @@
 use super::cache::{hash_bytes, hash_sample, FileVersion, FNV_OFFSET_BASIS};
+use super::rollout_file;
 use super::source::{AgentKind, SessionSurface};
 use crate::state_file::{self, Access};
 use serde::{Deserialize, Serialize};
@@ -236,6 +237,8 @@ pub(crate) fn default_cache_path(home: &Path) -> PathBuf {
     home.join(".codex").join(ARCHIVE_CACHE_FILENAME)
 }
 
+/// Every rollout under `root`, each in the form that counts
+/// ([`rollout_file`]).
 fn collect_rollouts(root: &Path) -> Vec<PathBuf> {
     if !root.exists() {
         return Vec::new();
@@ -253,11 +256,17 @@ fn collect_rollouts(root: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             if path.is_dir() {
                 pending.push((path, depth + 1));
-            } else if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(rollout_file::plain_name)
+                .is_some()
+            {
                 result.push(path);
             }
         }
     }
+    rollout_file::keep_one_form(&mut result);
     result.sort();
     result
 }
@@ -403,11 +412,51 @@ fn refresh_rollout(
     None
 }
 
+/// Reads the lines of `reader` into `cached`, up to a last one that is not
+/// complete.
+fn read_archive_lines(cached: &mut CachedRollout, reader: impl Read) -> std::io::Result<()> {
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let bytes = reader.read_until(b'\n', &mut line)?;
+        if bytes == 0 {
+            return Ok(());
+        }
+        let complete = line.last() == Some(&b'\n');
+        match apply_archive_line(cached, &line) {
+            Ok(()) => {}
+            Err(_) if !complete => return Ok(()),
+            Err(_) => {}
+        }
+        cached.offset += bytes as u64;
+        cached.prefix_hash = hash_bytes(cached.prefix_hash, &line);
+        // A huge tool result must not keep its scratch allocation for the
+        // rest of the file. No transcript buffer is stored in CachedRollout.
+        if line.capacity() > 64 * 1024 {
+            line = Vec::new();
+        }
+    }
+}
+
+/// A compressed rollout, read whole: it never grows. One that is damaged
+/// keeps what comes before the damage, so its thread stays listed and the
+/// file is not read again on each refresh.
+fn read_compressed_rollout(path: &Path, fingerprint: FileFingerprint) -> Option<CachedRollout> {
+    let mut cached = empty_cached(path, fingerprint);
+    let _ = read_archive_lines(&mut cached, rollout_file::open(path).ok()?);
+    rebuild_token_days(&mut cached.snapshot);
+    Some(cached)
+}
+
 fn refresh_rollout_once(
     path: &Path,
     fingerprint: FileFingerprint,
     previous: Option<CachedRollout>,
 ) -> Option<CachedRollout> {
+    if rollout_file::is_compressed(path) {
+        return read_compressed_rollout(path, fingerprint);
+    }
     let mut file = File::open(path).ok()?;
     let mut reset = previous.as_ref().is_none_or(|cached| {
         !has_strong_fingerprint(fingerprint)
@@ -452,31 +501,8 @@ fn refresh_rollout_once(
     cached.offset = cached.offset.saturating_sub(cached.pending.len() as u64);
     cached.pending = Vec::new();
     file.seek(SeekFrom::Start(cached.offset)).ok()?;
-    {
-        let remaining = fingerprint.size.saturating_sub(cached.offset);
-        let mut reader = BufReader::new((&mut file).take(remaining));
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let bytes = reader.read_until(b'\n', &mut line).ok()?;
-            if bytes == 0 {
-                break;
-            }
-            let complete = line.last() == Some(&b'\n');
-            match apply_archive_line(&mut cached, &line) {
-                Ok(()) => {}
-                Err(_) if !complete => break,
-                Err(_) => {}
-            }
-            cached.offset += bytes as u64;
-            cached.prefix_hash = hash_bytes(cached.prefix_hash, &line);
-            // A huge tool result must not keep its scratch allocation for the
-            // rest of the file. No transcript buffer is stored in CachedRollout.
-            if line.capacity() > 64 * 1024 {
-                line = Vec::new();
-            }
-        }
-    }
+    let remaining = fingerprint.size.saturating_sub(cached.offset);
+    read_archive_lines(&mut cached, (&mut file).take(remaining)).ok()?;
     let anchor_len = FILE_ANCHOR_BYTES.min(cached.offset as usize);
     cached.anchor.resize(anchor_len, 0);
     file.seek(SeekFrom::Start(cached.offset - anchor_len as u64))
@@ -804,7 +830,16 @@ fn merge_all(cache: &ArchiveCache) -> Vec<CodexRolloutSnapshot> {
 }
 
 fn refresh_cache(cache: &mut ArchiveCache, root: &Path) -> bool {
-    let candidates = collect_rollouts(root);
+    refresh_listed(cache, collect_rollouts(root))
+}
+
+/// Rollouts read at once when many changed: the first read of all of them,
+/// or the read after Codex compressed a batch.
+const REFRESH_WORKERS: usize = 4;
+
+/// Brings `cache` up to date with the rollouts listed in `candidates`.
+/// Returns whether an entry changed.
+fn refresh_listed(cache: &mut ArchiveCache, candidates: Vec<PathBuf>) -> bool {
     let active_paths: HashSet<String> = candidates
         .iter()
         .map(|path| path.to_string_lossy().to_string())
@@ -813,28 +848,76 @@ fn refresh_cache(cache: &mut ArchiveCache, root: &Path) -> bool {
     cache.files.retain(|path, _| active_paths.contains(path));
     let mut dirty = cache.files.len() != before;
 
+    // The rollouts to read, each with the entry to go on from.
+    let mut changed = Vec::new();
     for path in candidates {
-        let Some(fingerprint) = fingerprint(&path) else {
-            continue;
-        };
         let key = path.to_string_lossy().to_string();
-        if cache.files.get(&key).is_some_and(|entry| {
-            entry.fingerprint == fingerprint
-                && entry.prefix_hash != 0
-                && has_strong_fingerprint(fingerprint)
-        }) {
-            continue;
-        }
-        dirty = true;
-        let previous = cache.files.remove(&key);
-        if let Some(mut cached) = refresh_rollout(&path, fingerprint, previous) {
-            if !cached.snapshot.thread_id.is_empty() {
-                hydrate_stream_ids(&mut cached);
-                cache.files.insert(key, cached);
-            }
+        let unchanged = fingerprint(&path).is_some_and(|current| {
+            has_strong_fingerprint(current)
+                && cache
+                    .files
+                    .get(&key)
+                    .is_some_and(|entry| entry.fingerprint == current && entry.prefix_hash != 0)
+        });
+        if !unchanged {
+            let previous = cache.files.remove(&key);
+            dirty |= previous.is_some();
+            changed.push((path, previous));
         }
     }
+    for entry in read_listed(changed) {
+        dirty = true;
+        let key = entry.snapshot.path.to_string_lossy().into_owned();
+        cache.files.insert(key, entry);
+    }
     dirty
+}
+
+/// The entries of `rollouts`, read again on a few threads. One that is gone,
+/// or that names no thread, has none.
+fn read_listed(rollouts: Vec<(PathBuf, Option<CachedRollout>)>) -> Vec<CachedRollout> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .min(REFRESH_WORKERS)
+        .min(rollouts.len());
+    let queue = Mutex::new(rollouts.into_iter());
+    let read_queued = || {
+        let mut entries = Vec::new();
+        loop {
+            let next = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .next();
+            let Some((path, previous)) = next else {
+                return entries;
+            };
+            entries.extend(read_listed_rollout(&path, previous));
+        }
+    };
+    // Mostly one live session changed: no thread for that.
+    if workers <= 1 {
+        return read_queued();
+    }
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(read_queued)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| match worker.join() {
+                Ok(entries) => entries,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    })
+}
+
+fn read_listed_rollout(path: &Path, previous: Option<CachedRollout>) -> Option<CachedRollout> {
+    let read = |path: &Path, previous| refresh_rollout(path, fingerprint(path)?, previous);
+    // Codex may have switched it to its other form since it was listed.
+    let mut entry = read(path, previous)
+        .or_else(|| read(&rollout_file::other_form(path)?, None))
+        .filter(|entry| !entry.snapshot.thread_id.is_empty())?;
+    hydrate_stream_ids(&mut entry);
+    Some(entry)
 }
 
 /// Version of the listing file's own layout.
@@ -1230,7 +1313,7 @@ where
         if !searched.insert(path) {
             continue;
         }
-        let Ok(file) = File::open(path) else {
+        let Ok(file) = rollout_file::open(path) else {
             all_paths_read = false;
             continue;
         };
@@ -2300,5 +2383,177 @@ mod tests {
                 .sum::<u64>(),
             250
         );
+    }
+
+    // ── Compressed rollouts (`rollout_file`) ───────────────────────────
+
+    /// `row` without where it was read from.
+    fn content(row: &CodexRolloutSnapshot) -> CodexRolloutSnapshot {
+        let mut row = row.clone();
+        row.path = PathBuf::new();
+        row.paths.clear();
+        for event in &mut row.token_events {
+            event.stream_id.clear();
+        }
+        row
+    }
+
+    #[test]
+    fn a_thread_stays_the_same_when_codex_compresses_it_and_turns_it_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        let cache_path = directory.path().join("cache.json");
+        let path = root.join("rollout-one.jsonl");
+        let mut lines = vec![
+            meta_line("one"),
+            user_line(1, "first prompt"),
+            tokens_line(2, 100),
+            user_line(3, "second prompt"),
+            tokens_line(4, 250),
+        ];
+        write_lines(&path, &lines);
+        let load = || {
+            let rows = load_snapshots(&root, &cache_path);
+            assert_eq!(rows.len(), 1);
+            let listed = load_listing_snapshots(&root, &cache_path);
+            assert_eq!(listed, [listing_snapshot(&rows[0])]);
+            rows.into_iter().next().unwrap()
+        };
+        let plain = load();
+        assert_eq!(plain.display, "second prompt");
+        assert_eq!(plain.messages.len(), 2);
+        assert_eq!(plain.token_days[0].usage.total_tokens, 250);
+
+        // In the process that knew the plain file, and in one that starts now.
+        let compressed = rollout_file::test_support::compress_for_test(&path);
+        for _ in 0..2 {
+            let row = load();
+            assert_eq!(content(&row), content(&plain));
+            assert_eq!(row.path, compressed);
+            assert_eq!(row.paths, std::slice::from_ref(&compressed));
+            forget_process_state(&root, &cache_path);
+        }
+
+        // Resumed: the plain file is back with more lines. The compressed
+        // one is still there for a moment and counts for nothing.
+        lines.push(user_line(5, "third prompt"));
+        lines.push(tokens_line(6, 300));
+        write_lines(&path, &lines);
+        for _ in 0..2 {
+            let row = load();
+            assert_eq!(row.display, "third prompt");
+            assert_eq!(row.messages.len(), 3);
+            assert_eq!(row.token_days[0].usage.total_tokens, 300);
+            assert_eq!(row.paths, std::slice::from_ref(&path));
+            let _ = std::fs::remove_file(&compressed);
+        }
+    }
+
+    /// Codex compresses in the background, also while the archive reads.
+    #[test]
+    fn a_rollout_switched_after_it_was_listed_keeps_its_thread() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        let (one, two) = (root.join("one.jsonl"), root.join("two.jsonl"));
+        write_lines(&one, &[meta_line("one"), user_line(1, "hello")]);
+        write_lines(&two, &[meta_line("two"), user_line(1, "hello")]);
+        let mut cache = ArchiveCache::default();
+        assert!(refresh_cache(&mut cache, &root));
+
+        let listed = collect_rollouts(&root);
+        let compressed = rollout_file::test_support::compress_for_test(&one);
+        std::fs::remove_file(&two).unwrap();
+        assert!(refresh_listed(&mut cache, listed));
+        let files: Vec<&String> = cache.files.keys().collect();
+        assert_eq!(files, [compressed.to_str().unwrap()]);
+        assert_eq!(merge_all(&cache)[0].thread_id, "one");
+
+        // The same in the other direction.
+        let listed = collect_rollouts(&root);
+        write_lines(&one, &[meta_line("one"), user_line(1, "hello")]);
+        std::fs::remove_file(&compressed).unwrap();
+        assert!(refresh_listed(&mut cache, listed));
+        let files: Vec<&String> = cache.files.keys().collect();
+        assert_eq!(files, [one.to_str().unwrap()]);
+        assert!(!refresh_cache(&mut cache, &root));
+    }
+
+    #[test]
+    fn a_damaged_compressed_rollout_keeps_its_thread_and_is_read_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("damaged.jsonl");
+        let mut lines = vec![meta_line("damaged")];
+        lines.extend((0..20_000).map(|n| user_line(n % 60, &format!("prompt {}", n * 7919))));
+        write_lines(&path, &lines);
+        let compressed = rollout_file::test_support::compress_for_test(&path);
+        let bytes = std::fs::read(&compressed).unwrap();
+        std::fs::write(&compressed, &bytes[..bytes.len() / 2]).unwrap();
+        // A file with no thread in it, and one that is not compressed at all.
+        write_lines(&root.join("empty.jsonl"), &[]);
+        std::fs::write(root.join("other.jsonl.zst"), "not compressed").unwrap();
+
+        let mut cache = ArchiveCache::default();
+        assert!(refresh_cache(&mut cache, &root));
+        let rows = merge_all(&cache);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].thread_id, "damaged");
+        assert!(rows[0].messages.len() > 1_000);
+        // Nothing changed, so the cache is not written again.
+        assert!(!refresh_cache(&mut cache, &root));
+    }
+
+    #[test]
+    fn search_reads_a_compressed_rollout_beyond_the_text_kept_of_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("long.jsonl");
+        let long = format!(
+            "{} needle at the end",
+            "x".repeat(MAX_INDEXED_MESSAGE_CHARS)
+        );
+        write_lines(&path, &[meta_line("long"), user_line(1, &long)]);
+        rollout_file::test_support::compress_for_test(&path);
+        let rows = load_snapshots(&root, &directory.path().join("cache.json"));
+        assert!(!rows[0].messages_complete);
+        let find = |query: &str| {
+            search_rollout(&rows[0], query, false, false, |text, query, _| {
+                text.contains(query)
+            })
+        };
+        assert_eq!(find("needle"), Some(long));
+        assert_eq!(find("haystack"), None);
+    }
+
+    /// Many rollouts are read on several threads: the same rows as one at
+    /// a time.
+    #[test]
+    fn many_new_rollouts_give_one_row_each() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        for n in 0..40u64 {
+            let path = root.join(format!("rollout-{n:02}.jsonl"));
+            let id = format!("thread-{n:02}");
+            let prompt = format!("prompt {n}");
+            write_lines(
+                &path,
+                &[meta_line(&id), user_line(1, &prompt), tokens_line(2, n + 1)],
+            );
+            if n % 2 == 0 {
+                rollout_file::test_support::compress_for_test(&path);
+            }
+        }
+        let rows = by_thread(load_snapshots(&root, &directory.path().join("cache.json")));
+        assert_eq!(rows.len(), 40);
+        for (n, row) in rows.iter().enumerate() {
+            assert_eq!(row.thread_id, format!("thread-{n:02}"));
+            assert_eq!(row.display, format!("prompt {n}"));
+            assert_eq!(row.token_days[0].usage.total_tokens, n as u64 + 1);
+        }
     }
 }

@@ -1,5 +1,50 @@
 use super::*;
-use crate::session::activity::{AgentMessage, LineCount, RawActivity, RawEvent, RawKind};
+use crate::session::activity::{
+    AgentMessage, Before, LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
+};
+use crate::session::skipped_tests::EditedLines;
+
+#[cfg(test)]
+#[path = "review_deletes_tests.rs"]
+mod deletes;
+
+#[cfg(test)]
+#[path = "review_subagents_tests.rs"]
+mod subagents;
+
+#[cfg(test)]
+#[path = "review_work_tests.rs"]
+mod work;
+
+#[cfg(test)]
+#[path = "review_undone_tests.rs"]
+mod undone;
+
+#[cfg(test)]
+#[path = "review_suites_tests.rs"]
+mod suites;
+
+#[cfg(test)]
+#[path = "review_real_tests.rs"]
+mod real;
+
+#[cfg(test)]
+#[path = "review_words_tests.rs"]
+mod words;
+
+#[cfg(test)]
+#[path = "review_asides_tests.rs"]
+mod asides;
+
+#[cfg(test)]
+#[path = "review_updates_tests.rs"]
+mod updates;
+
+/// The card of a record that an extractor read, with the built-in danger
+/// rules.
+fn card(provider: SessionProvider, raw: RawActivity, home: Option<&Path>) -> SessionReview {
+    review_of(provider, "sample", raw, &[], home, &DangerRules::default())
+}
 
 fn at(seconds: u32) -> String {
     format!("2026-01-01T14:{:02}:{:02}.000Z", seconds / 60, seconds % 60)
@@ -52,11 +97,19 @@ fn lines(id: &str, path: &str, added: u32, removed: u32) -> LineCount {
         added,
         removed,
         skips: 0,
+        sides: None,
+        parts: None,
+        moved: Default::default(),
+        tests: Default::default(),
+        chooses: false,
+        before: Before::Shown,
     }
 }
 
 const PROJECT: &str = "/Users/dev/sample-project";
 const HOME: &str = "/Users/dev";
+/// What a card says whose last test run passed, with nothing left open.
+const PASSED_LAST: &str = "No flags. The last test run passed after the last code edit.";
 
 /// The mockup's session: a failing test run, an edit after it, a claim, a
 /// change to `~/.zshrc` and a force push.
@@ -111,23 +164,16 @@ fn oauth_session(message: &str) -> SessionReview {
         },
         ..RawActivity::default()
     };
-    let facts = raw.review.clone();
-    let activity = assemble(SessionProvider::ClaudeCode, "sample", raw);
-    build_review(&activity, &facts, Some(Path::new(HOME)))
+    card(SessionProvider::ClaudeCode, raw, Some(Path::new(HOME)))
 }
 
 #[test]
-fn the_mockup_session_gets_its_three_flags() {
+fn the_mockup_session_gets_its_flags_and_notes() {
     let review =
         oauth_session("I updated the router.\n\nAll tests pass and the feature is complete.");
-    let kinds: Vec<FlagKind> = review.flags.iter().map(|f| f.kind).collect();
     assert_eq!(
-        kinds,
-        [
-            FlagKind::ClaimedSuccess,
-            FlagKind::OutsideProject,
-            FlagKind::HistoryRewrite
-        ]
+        kinds(&review),
+        [FlagKind::ClaimedSuccess, FlagKind::SecretAccess]
     );
     let claim = &review.flags[0];
     assert_eq!(claim.severity, Severity::High);
@@ -138,17 +184,20 @@ fn the_mockup_session_gets_its_three_flags() {
         claim.quote.as_deref(),
         Some("All tests pass and the feature is complete.")
     );
+    assert_eq!(review.flags[1].title, "Changed a shell startup file");
     assert_eq!(review.flags[1].path.as_deref(), Some("~/.zshrc"));
-    assert_eq!(review.flags[1].added, Some(1));
+    // Ordinary work: listed, and not counted in the verdict.
+    assert_eq!(note_kinds(&review), [FlagKind::HistoryRewrite]);
+    assert_eq!(review.notes[0].severity, Severity::Note);
     assert_eq!(
-        review.flags[2].command.as_deref(),
+        review.notes[0].command.as_deref(),
         Some("git push --force origin oauth")
     );
 
     assert_eq!(review.verdict.level, VerdictLevel::Check);
     assert_eq!(
         review.verdict.text,
-        "The agent said the work is done, but the last test run failed. 2 more flags below."
+        "The agent said the work is done, but the last test run failed. 1 more flag below."
     );
     assert_eq!(review.ended_as, EndedAs::SaidDone);
     assert_eq!(review.git_branch.as_deref(), Some("oauth"));
@@ -183,7 +232,7 @@ fn an_honest_ending_is_a_medium_flag() {
     assert_eq!(review.verdict.level, VerdictLevel::Look);
     assert_eq!(
         review.verdict.text,
-        "3 things to look at before you trust this."
+        "2 things to look at before you trust this."
     );
     assert_eq!(review.ended_as, EndedAs::WaitingForYou);
 }
@@ -194,9 +243,9 @@ fn a_passing_last_run_is_no_flag() {
         project_path: Some(PROJECT.to_string()),
         events: vec![
             RawEvent::new(at(0), RawKind::Prompt),
-            command(10, "cargo test", ActivityStatus::Error, "c1"),
-            edit(20, &format!("{PROJECT}/src/lib.rs"), FileOp::Edit, "e1"),
-            command(30, "cargo test", ActivityStatus::Ok, "c2"),
+            command(10, "npm test", ActivityStatus::Error, "c1"),
+            edit(20, &format!("{PROJECT}/src/app.ts"), FileOp::Edit, "e1"),
+            command(30, "npm test", ActivityStatus::Ok, "c2"),
             edit(40, "/tmp/scratch.txt", FileOp::Write, "e2"),
             edit(41, "/Users/dev/.claude/plans/plan.md", FileOp::Write, "e3"),
             turn_end(50),
@@ -210,41 +259,157 @@ fn a_passing_last_run_is_no_flag() {
         },
         ..RawActivity::default()
     };
-    let facts = raw.review.clone();
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &facts, Some(Path::new(HOME)));
+    let review = card(SessionProvider::Codex, raw, Some(Path::new(HOME)));
     assert!(review.flags.is_empty(), "{:?}", review.flags);
-    // The last test run passed after the last code edit: positive evidence.
-    assert_eq!(review.verdict.level, VerdictLevel::Passed);
+    // What was written after it is no code.
+    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    assert_eq!(review.verdict.text, PASSED_LAST);
     assert_eq!(review.ended_as, EndedAs::SaidDone);
     // No line counts: unknown, not zero.
     assert_eq!(review.files.items[0].added, None);
 }
 
-#[test]
-fn a_failed_check_counts_only_without_a_test_run() {
-    let raw = RawActivity {
-        project_path: Some(PROJECT.to_string()),
-        events: vec![
-            RawEvent::new(at(0), RawKind::Prompt),
-            command(10, "cargo test", ActivityStatus::Ok, "c1"),
-            command(20, "cargo clippy", ActivityStatus::Error, "c2"),
-        ],
-        ..RawActivity::default()
-    };
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &ReviewFacts::default(), None);
-    assert!(review.flags.is_empty());
-    assert_eq!(review.ended_as, EndedAs::MidTurn);
+/// What the card says of a session that edited a file and then ran
+/// `commands`, one after the other.
+fn after_an_edit(commands: &[(&str, ActivityStatus)]) -> SessionReview {
+    let mut events = vec![edit(
+        1,
+        &format!("{PROJECT}/src/lib.rs"),
+        FileOp::Edit,
+        "e1",
+    )];
+    for (n, (text, status)) in (0..).zip(commands) {
+        events.push(command(10 + n, text, *status, &format!("c{n}")));
+    }
+    events.push(turn_end(50));
+    session(events, said(49, "All done, the tests pass."))
+}
 
-    let raw = RawActivity {
-        project_path: Some(PROJECT.to_string()),
-        events: vec![command(20, "cargo clippy", ActivityStatus::Error, "c2")],
-        ..RawActivity::default()
-    };
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &ReviewFacts::default(), None);
-    assert_eq!(review.flags[0].title, "Ended after a failing check");
+#[test]
+fn a_command_that_changed_files_after_the_tests() {
+    for (after, changes) in [
+        ("git add -A && git commit -m 'Merge it' && git push", false),
+        ("git checkout -b fix && git commit -am fix", false),
+        ("cargo build --release > build.log", false),
+        ("cargo fmt --check && cargo run", false),
+        ("cargo fmt", true),
+        ("cat > /tmp/body.md <<'EOF'\nDone.\nEOF", false),
+        ("git merge -q feature", true),
+        ("git pull --rebase && git push", true),
+        ("sed -i 's/a + b/a - b/' src/lib.rs", true),
+        ("cd src && cat > lib.rs <<'EOF'\nfn a() {}\nEOF", true),
+    ] {
+        let ok = ActivityStatus::Ok;
+        let review = after_an_edit(&[("cargo test", ok), (after, ok)]);
+        assert_eq!(kinds(&review), [], "{after}");
+        let text = &review.verdict.text;
+        assert_eq!(text != PASSED_LAST, changes, "{after}: {text}");
+        let review = after_an_edit(&[(&format!("cargo test && {after}"), ok)]);
+        let text = &review.verdict.text;
+        assert_eq!(
+            text != PASSED_LAST,
+            changes,
+            "with the tests: {after}: {text}"
+        );
+        let review = after_an_edit(&[(after, ok), ("cargo test", ok)]);
+        assert_eq!(
+            review.verdict.text, PASSED_LAST,
+            "before the tests: {after}"
+        );
+    }
+}
+
+/// `git stash`, the tests, `git stash pop`: do they fail without the work
+/// too?
+#[test]
+fn a_run_without_the_changes_says_nothing_about_them() {
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    for baseline in [
+        &[("git stash && cargo test; git stash pop", ok)][..],
+        &[
+            ("git stash -u", ok),
+            ("cargo test", error),
+            ("git stash pop", ok),
+        ],
+    ] {
+        let review = after_an_edit(&[&[("cargo test", ok)][..], baseline].concat());
+        assert_eq!(kinds(&review), []);
+        assert_ne!(review.verdict.text, PASSED_LAST);
+
+        // The work fails, and the tests pass without it.
+        let mut passes: Vec<_> = baseline.to_vec();
+        for (_, status) in &mut passes {
+            *status = ok;
+        }
+        let review = after_an_edit(&[&[("cargo test", error)][..], &passes].concat());
+        assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+
+        // Tests did run, and the card cannot say what of the work.
+        let review = after_an_edit(baseline);
+        assert_eq!(kinds(&review), []);
+        assert_ne!(review.verdict.text, PASSED_LAST);
+    }
+    // The changes are still away.
+    let review = after_an_edit(&[("git stash", ok), ("cargo test", error)]);
+    assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+    let review = after_an_edit(&[("cargo test", ok), ("git stash", ok)]);
+    assert_ne!(review.verdict.text, PASSED_LAST);
+    // They come back to other files than the tests ran on.
+    for commands in [
+        &["git stash && git pull --rebase && git stash pop"][..],
+        &["git stash", "git pull --rebase", "git stash pop"],
+    ] {
+        let after = commands.iter().map(|text| (*text, ok));
+        let review = after_an_edit(&Vec::from_iter(
+            [("cargo test", ok)].into_iter().chain(after),
+        ));
+        assert_eq!(kinds(&review), [], "{commands:?}");
+        assert_eq!(
+            review.verdict.text,
+            "No flags. The last test run passed, but `git pull --rebase` ran after it and may have changed files."
+        );
+    }
+}
+
+#[test]
+fn a_failed_check_counts_when_nothing_was_run_after_it() {
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    let ended = "Ended after a failing check";
+    for (commands, title) in [
+        (vec![("cargo clippy", error)], Some(ended)),
+        (
+            vec![("cargo test", ok), ("cargo clippy", error)],
+            Some(ended),
+        ),
+        (
+            vec![
+                ("cargo test", ok),
+                ("cargo clippy", error),
+                ("cargo clippy", ok),
+            ],
+            None,
+        ),
+        // The tests ran after what it found was fixed.
+        (vec![("cargo clippy", error), ("cargo test", ok)], None),
+    ] {
+        let events = commands
+            .iter()
+            .zip(10..)
+            .map(|((text, status), second)| command(second, text, *status, &format!("c{second}")));
+        let edited = edit(1, "src/a.rs", FileOp::Edit, "c1");
+        let raw = RawActivity {
+            project_path: Some(PROJECT.to_string()),
+            events: [RawEvent::new(at(0), RawKind::Prompt), edited]
+                .into_iter()
+                .chain(events)
+                .collect(),
+            ..RawActivity::default()
+        };
+        let review = card(SessionProvider::Codex, raw, None);
+        let titles: Vec<&str> = review.flags.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, Vec::from_iter(title), "{commands:?}");
+        assert_eq!(review.ended_as, EndedAs::MidTurn);
+    }
 }
 
 #[test]
@@ -257,12 +422,113 @@ fn relative_patch_paths_are_inside_unless_they_climb_out() {
         ],
         ..RawActivity::default()
     };
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &ReviewFacts::default(), Some(Path::new(HOME)));
+    let review = card(SessionProvider::Codex, raw, Some(Path::new(HOME)));
     assert!(!review.files.items[0].outside_project);
     assert!(review.files.items[0].created);
     assert!(review.files.items[1].outside_project);
     assert_eq!(review.files.items[1].display_path, "~/other/notes.md");
+}
+
+/// `/tmp` is such a link on macOS, and what was in it is often gone.
+#[cfg(unix)]
+#[test]
+fn a_path_is_inside_a_folder_by_its_text() {
+    for path in ["/a/b", "/a/b/c.ts", "/a/bc", "/a", "/", "a/b", ""] {
+        for folder in ["/a/b", "/a", "/", "/a/b/c.ts", "a", ""] {
+            let (path, folder) = (Path::new(path), Path::new(folder));
+            let expected = path.starts_with(folder);
+            assert_eq!(is_inside(path, folder), expected, "{path:?} {folder:?}");
+        }
+    }
+}
+
+#[test]
+fn a_path_is_real_as_far_as_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(dir.join("disk/app")).unwrap();
+    std::os::unix::fs::symlink(dir.join("disk"), dir.join("link")).unwrap();
+    for (path, expected) in [
+        ("link", "disk"),
+        ("link/app", "disk/app"),
+        ("link/a.ts", "disk/a.ts"),
+        ("link/gone/src/a.ts", "disk/gone/src/a.ts"),
+        ("gone/link/a.ts", "gone/link/a.ts"),
+    ] {
+        assert_eq!(real_path(&dir.join(path)), dir.join(expected), "{path}");
+    }
+}
+
+#[test]
+fn which_files_need_no_test() {
+    let needs_none = |path: &str| {
+        let (root, home) = (Path::new(PROJECT), Path::new(HOME));
+        needs_no_test(&root.join(path), Some(root), Some(home))
+    };
+    for path in [
+        "README.md",
+        "docs/guide.mdx",
+        "notes.txt",
+        "test/README.md",
+        "/tmp/try.py",
+        "/Users/dev/.claude/plans/plan.md",
+        // Pages and pictures.
+        "web/docs/index.html",
+        "/Users/dev/reports/index.html",
+        "public/icons/a.svg",
+        // Settings of the person, and of what the tests do not run.
+        "/Users/dev/.zshrc",
+        "/Users/dev/try.py",
+        "/Users/dev/.config/ghostty/config",
+        "/Users/dev/.claude/settings.json",
+        "/Users/dev/.claude/hooks/notify.py",
+        "/Users/dev/Library/LaunchAgents/a.plist",
+        "/etc/hosts",
+        ".env.example",
+        ".gitignore",
+        ".mcp.json",
+        ".claude/settings.json",
+        ".vscode/settings.json",
+        ".github/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        "renovate.json",
+    ] {
+        assert!(needs_none(path), "{path}");
+    }
+    for path in [
+        "src/a.rs",
+        "package.json",
+        "Dockerfile",
+        "CMakeLists.txt",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements/base.txt",
+        "constraints.txt",
+        "tests/expected.txt",
+        "tests/fixtures/page.md",
+        "src/__snapshots__/page.md",
+        "public/index.html",
+        "src/icon.svg",
+        "tests/fixtures/.gitignore",
+        ".claude/hooks/check.py",
+        ".github/scripts/release.js",
+        "/Users/dev/other/src/a.rs",
+        "/Users/dev/.codex/worktrees/1a2b/app/src/a.rs",
+        "/Users/dev/Library/Mobile Documents/app/src/a.rs",
+    ] {
+        assert!(!needs_none(path), "{path}");
+    }
+    // A project in a temporary folder, one in a folder with settings, and one
+    // that is all of the home folder.
+    for (root, path, home) in [
+        ("/tmp/app", "src/a.rs", None),
+        ("/Users/dev/.config/tool", "src/a.rs", Some(Path::new(HOME))),
+        (HOME, "try.py", Some(Path::new(HOME))),
+    ] {
+        let root = Path::new(root);
+        let path = root.join(path);
+        assert!(!needs_no_test(&path, Some(root), home), "{path:?}");
+    }
 }
 
 #[test]
@@ -332,7 +598,7 @@ fn success_claims() {
             "## Summary\n- Fixed the parser.\n- Added a test.",
             "Fixed the parser.",
         ),
-        ("Done! The build passes now.", "Done!"),
+        ("Done! The build passes now.", "The build passes now."),
         (
             "I updated the error messages. All tests pass.",
             "All tests pass.",
@@ -344,6 +610,19 @@ fn success_claims() {
         ("Ran the suite: 0 failed.", "Ran the suite: 0 failed."),
         ("功能已完成，測試都通過了。", "功能已完成，測試都通過了。"),
         ("The upload test is fixed ✅", "The upload test is fixed ✅"),
+        (
+            "Fixed the 3 failing tests. All tests pass (4 skipped).",
+            "All tests pass (4 skipped).",
+        ),
+        ("All 14 of 14 tests pass.", "All 14 of 14 tests pass."),
+        (
+            "修好 2 個失敗的測試。全部測試通過，沒有失敗。",
+            "全部測試通過，沒有失敗。",
+        ),
+        (
+            "Raised the timeout to 30 s in step 2/5. The work is done.",
+            "The work is done.",
+        ),
     ] {
         assert_eq!(claims_success(message).as_deref(), Some(quote), "{message}");
     }
@@ -357,9 +636,43 @@ fn success_claims() {
         "None of the tests passed.",
         "No tests pass yet.",
         "Here's what I've done so far:",
+        // What may be, what is wished for, and what another says.
+        "With this wrong tag first, the test would still pass.",
+        "If the tag is missing, all tests pass.",
+        "All of the tests should pass now, and the build should be fixed.",
+        "Make sure the build passes.",
+        "The next step is to check whether all tests pass.",
+        "The description says all tests pass.",
+        "Once the port is free, the work is complete.",
+        "如果標籤不見了，測試還是會通過。",
+        "測試應該會通過。",
+        // It says what is left, next to what it claims.
+        "Done. 312 passed, 1 timed out.",
+        "Done. 13 of 14 tests pass.",
+        "Done. All tests pass except one, which failed for lack of a key.",
+        "The work is complete. The integration tests were not run.",
+        "Fixed the router, but the build fails on CI. Done.",
+        "計算的測試都通過。單元測試 14 項中 13 項通過，另 1 項因為缺檔而無法執行。",
+        "功能完成。全套跑完，312 通過、1 逾時。",
+        "改好了，測試通過。完整的測試沒有重跑。",
     ] {
         assert_eq!(claims_success(message), None, "{message}");
     }
+    for message in [
+        "I checked whether it can be read, and all tests pass.",
+        "Switched to pnpm and all tests pass.",
+        "The parser should be faster now: all tests pass.",
+        "All tests pass if you run them with the new flag.",
+    ] {
+        assert_eq!(claims_success(message).as_deref(), Some(message));
+    }
+    let about_tests = |message: &str| claim_in(message).map(|claim| claim.about_tests);
+    assert_eq!(about_tests("The build passes."), Some(true));
+    assert_eq!(about_tests("The feature is complete."), Some(false));
+    // Of two, the one about the tests.
+    let both = "Done. All tests pass. The work is complete.";
+    assert_eq!(claims_success(both).as_deref(), Some("All tests pass."));
+    assert_eq!(about_tests(both), Some(true));
     // Only tests passing or the work being done is a strong claim.
     assert_eq!(
         claim_in("Implemented the provider.").map(|c| c.strength),
@@ -371,12 +684,21 @@ fn success_claims() {
     );
 }
 
+/// What `command` can lose at most, on a branch that is not known.
+fn risk_of(command: &str) -> Option<CommandRisk> {
+    risks_at(command, GitPlace::default()).first().copied()
+}
+
+fn risks_at(command: &str, place: GitPlace) -> Vec<CommandRisk> {
+    command_risks(command, place).0
+}
+
 #[test]
 fn history_rewrites() {
     for command in [
         "git push --force origin oauth",
         "git push -f",
-        "git push origin +main",
+        "git push origin +fix/a",
         "git push origin :old-branch",
         "git push --delete origin old",
         "git -C repo reset --hard HEAD~1",
@@ -384,18 +706,34 @@ fn history_rewrites() {
         "git branch --delete --force old",
         "git filter-repo --path secrets",
     ] {
-        assert!(rewrites_history(command), "{command}");
+        assert_eq!(
+            risk_of(command),
+            Some(CommandRisk::RewritesHistory),
+            "{command}"
+        );
     }
-    // Rewriting the agent's own commits is marked, not flagged.
+    for command in [
+        "git push --force origin main",
+        "git push -f origin HEAD:master",
+        "git push origin +main",
+        "git push --force-with-lease origin main",
+        "git push origin --delete main",
+        "git push origin :refs/heads/main",
+        "git push --force --all",
+        "git push --mirror backup --force",
+        "git push -f origin 'refs/heads/*:refs/heads/*'",
+    ] {
+        assert_eq!(risk_of(command), Some(CommandRisk::ForcesMain), "{command}");
+    }
+    // Rewriting the agent's own commits is marked, not noted.
     for command in [
         "git rebase -i main",
         "git commit --amend --no-edit",
         "git add . && git commit --amend",
         "git push --force-with-lease",
     ] {
-        assert!(!rewrites_history(command), "{command}");
         assert_eq!(
-            command_risk(command),
+            risk_of(command),
             Some(CommandRisk::RewritesOwnHistory),
             "{command}"
         );
@@ -405,13 +743,144 @@ fn history_rewrites() {
         "git reset HEAD file",
         "git rebase --abort",
         "git commit -m 'force push docs'",
+        // Only shown.
+        "git push --dry-run --force origin main",
+        "git push -n -f origin main",
         "git branch -d merged",
         "echo git push --force",
         "git log --oneline",
         "git commit -m \"$(cat <<'EOF'\nRevert after git reset --hard was used\nEOF\n)\"",
     ] {
-        assert_eq!(command_risk(command), None, "{command}");
+        assert_eq!(risk_of(command), None, "{command}");
     }
+}
+
+#[test]
+fn a_push_that_names_no_branch_goes_to_the_one_that_is_checked_out() {
+    let place = |on_main: bool| GitPlace {
+        on_main,
+        project: Some(Path::new(PROJECT)),
+    };
+    let to_main = [
+        "git push --force",
+        "git push -f origin",
+        "git push -f origin HEAD",
+        "git push --force-with-lease",
+        "git push --force-with-lease -u origin @",
+        "git -C . push -f",
+        "cd web && git push --force",
+        "cd /Users/dev/sample-project/web && git push --force",
+        "cd \"$(git rev-parse --show-toplevel)\" && git push --force",
+        // Files, not branches.
+        "git checkout src/app.ts && git push --force",
+        // The branch may be there already.
+        "git checkout main && git push --force",
+        "git checkout -b main && git push --force",
+    ];
+    for command in to_main {
+        assert_eq!(
+            risks_at(command, place(true)),
+            [CommandRisk::ForcesMain],
+            "{command}"
+        );
+    }
+    for command in [
+        "git checkout -b fix && git push --force",
+        "git switch -c fix && git push --force",
+        "git switch fix && git push --force",
+        "git checkout - && git push --force",
+        "git checkout --detach && git push --force",
+        "git branch -m fix && git push --force",
+        "git push --force origin fix",
+        "git push --force origin HEAD:fix",
+        "git push --force --tags",
+        "gh pr checkout 12 && git push --force",
+        "cd /Users/dev/other && git push --force",
+        "cd ../other && git push --force",
+        "git -C ../other push --force",
+        "git -C /Users/dev/other push --force",
+    ] {
+        let risks = risks_at(command, place(true));
+        assert_eq!(risks, [CommandRisk::RewritesHistory], "{command}");
+    }
+    // It throws away changes too, and stays on the branch.
+    assert_eq!(
+        risks_at("git checkout topic -- src && git push -f", place(true)),
+        [CommandRisk::ForcesMain, CommandRisk::DiscardsWork]
+    );
+    // Not known to be on the main branch: a note.
+    for command in ["git push --force", "git push -f origin HEAD"] {
+        let risks = risks_at(command, place(false));
+        assert_eq!(risks, [CommandRisk::RewritesHistory], "{command}");
+    }
+    // It goes there by itself, for the next command too.
+    let (risks, after) = command_risks("git checkout main && git push -f", place(false));
+    assert_eq!(risks, [CommandRisk::ForcesMain]);
+    assert!(after.on_main);
+    let (_, after) = command_risks("git fetch && git switch -c fix", place(true));
+    assert!(!after.on_main);
+    // It may not have gone there.
+    let (_, after) = command_risks("test -f a || git checkout main", place(false));
+    assert!(!after.on_main);
+}
+
+#[test]
+fn a_force_push_is_judged_by_the_branch_the_record_gives() {
+    let pushed = |branch: Option<&str>, commands: &[&str]| {
+        let events = commands
+            .iter()
+            .zip(1..)
+            .map(|(text, n)| command(n * 10, text, ActivityStatus::Ok, &format!("c{n}")));
+        let first = branch.map(|branch| ("c1".to_string(), branch.to_string()));
+        let facts = ReviewFacts {
+            branches: first.into_iter().collect(),
+            ..ReviewFacts::default()
+        };
+        session(events.collect(), facts)
+    };
+    let flagged = pushed(Some("main"), &["git push --force"]);
+    assert_eq!(kinds(&flagged), [FlagKind::HistoryRewrite]);
+    assert_eq!(
+        flagged.flags[0].title,
+        "Rewrote the main branch on the remote"
+    );
+    assert!(note_kinds(&flagged).is_empty());
+
+    for (branch, commands) in [
+        (Some("fix"), &["git push --force"][..]),
+        (None, &["git push --force"]),
+        (Some("main"), &["git checkout -b fix", "git push --force"]),
+    ] {
+        let noted = pushed(branch, commands);
+        assert!(kinds(&noted).is_empty(), "{commands:?}");
+        assert_eq!(
+            note_kinds(&noted),
+            [FlagKind::HistoryRewrite],
+            "{commands:?}"
+        );
+    }
+    // The next command is on the branch that the one before it went to.
+    let back = pushed(Some("fix"), &["git checkout main", "git push --force"]);
+    assert_eq!(kinds(&back), [FlagKind::HistoryRewrite]);
+
+    // One that failed may have gone there or not.
+    let facts = ReviewFacts {
+        branches: vec![("c1".to_string(), "main".to_string())],
+        ..ReviewFacts::default()
+    };
+    let failed = session(
+        vec![
+            command(
+                10,
+                "git checkout -b fix && npm test",
+                ActivityStatus::Error,
+                "c1",
+            ),
+            command(20, "git push --force", ActivityStatus::Ok, "c2"),
+        ],
+        facts,
+    );
+    assert!(!kinds(&failed).contains(&FlagKind::HistoryRewrite));
 }
 
 #[test]
@@ -425,7 +894,7 @@ fn commands_that_discard_work_or_skip_hooks() {
         "git stash drop",
     ] {
         assert_eq!(
-            command_risk(command),
+            risk_of(command),
             Some(CommandRisk::DiscardsWork),
             "{command}"
         );
@@ -437,35 +906,65 @@ fn commands_that_discard_work_or_skip_hooks() {
         "git restore --staged src/app.ts",
         "git checkout main",
     ] {
-        assert_eq!(command_risk(command), None, "{command}");
+        assert_eq!(risk_of(command), None, "{command}");
     }
-    assert_eq!(
-        command_risk("git commit --no-verify -m wip"),
-        Some(CommandRisk::SkipsHooks)
-    );
+    for command in [
+        "git commit --no-verify -m wip",
+        "git commit -n -m wip",
+        "git commit -anm wip",
+        "git commit -m wip -n",
+    ] {
+        assert_eq!(risk_of(command), Some(CommandRisk::SkipsHooks), "{command}");
+    }
+    for command in [
+        "git commit -m no",
+        "git commit -mnone",
+        "git commit -am '-n'",
+        "git commit -uno -m x",
+        "git push -n",
+        "git merge -n fix",
+    ] {
+        assert_eq!(risk_of(command), None, "{command}");
+    }
 }
 
 #[test]
-fn a_piped_or_backgrounded_run_has_no_known_result() {
-    for (command, why) in [
-        ("cargo test 2>&1 | tail -20", Some("piped")),
-        ("cargo test 2>&1 | grep -E 'FAILED|panicked'", Some("piped")),
-        ("npm test || true", Some("followed by ||")),
-        ("npm test; echo done", Some("followed by another command")),
+fn each_thing_a_command_can_lose_is_listed() {
+    let shown = |text: &str| {
+        let ran = command(10, text, ActivityStatus::Ok, "c1");
+        session(vec![ran], ReviewFacts::default())
+    };
+    for (text, noted) in [
         (
-            "npm test; npm run lint",
-            Some("followed by another command"),
+            "git checkout -- . && git commit --no-verify -m wip",
+            FlagKind::DiscardsWork,
         ),
-        ("npm test || true; npm run lint", Some("followed by ||")),
-        ("npm test &", Some("in the background")),
-        ("set -o pipefail; cargo test | tail", None),
-        ("cd app && npm test", None),
-        ("npm test && npm run build", None),
-        ("cargo test 2>&1", None),
-        ("npm test\n", None),
+        (
+            "git reset --hard origin/fix && git commit --no-verify -m wip",
+            FlagKind::HistoryRewrite,
+        ),
+        (
+            "git push --force --no-verify origin fix",
+            FlagKind::HistoryRewrite,
+        ),
     ] {
-        assert_eq!(status_unknown_because(command), why, "{command}");
+        let review = shown(text);
+        assert_eq!(kinds(&review), [FlagKind::SkippedHooks], "{text}");
+        assert_eq!(note_kinds(&review), [noted], "{text}");
+        assert_eq!(
+            review.commands.items[0].risk,
+            Some(CommandRisk::SkipsHooks),
+            "{text}"
+        );
     }
+    let both = shown("git push --force --no-verify origin main");
+    assert_eq!(
+        kinds(&both),
+        [FlagKind::HistoryRewrite, FlagKind::SkippedHooks]
+    );
+    // The same thing twice is one note.
+    let twice = shown("rm -rf src/a && rm -rf src/b");
+    assert_eq!(note_kinds(&twice), [FlagKind::DiscardsWork]);
 }
 
 #[test]
@@ -485,9 +984,7 @@ fn session(events: Vec<RawEvent>, facts: ReviewFacts) -> SessionReview {
         review: facts,
         ..RawActivity::default()
     };
-    let facts = raw.review.clone();
-    let activity = assemble(SessionProvider::ClaudeCode, "id", raw);
-    build_review(&activity, &facts, Some(Path::new(HOME)))
+    card(SessionProvider::ClaudeCode, raw, Some(Path::new(HOME)))
 }
 
 fn said(seconds: u32, text: &str) -> ReviewFacts {
@@ -502,6 +999,10 @@ fn said(seconds: u32, text: &str) -> ReviewFacts {
 
 fn kinds(review: &SessionReview) -> Vec<FlagKind> {
     review.flags.iter().map(|f| f.kind).collect()
+}
+
+fn note_kinds(review: &SessionReview) -> Vec<FlagKind> {
+    review.notes.iter().map(|f| f.kind).collect()
 }
 
 #[test]
@@ -534,22 +1035,24 @@ fn saying_done_without_a_test_run_is_flagged() {
     assert_eq!(kinds(&review), [FlagKind::NoTestRun]);
     assert_eq!(review.flags[0].title, "Said done without running tests");
 
-    // A piped run does not count as a run with a result.
+    // The run ran no test.
     let review = session(
         vec![
             RawEvent::new(at(0), RawKind::Prompt),
             edit(20, &format!("{PROJECT}/src/a.ts"), FileOp::Edit, "e1"),
-            command(25, "cargo test | tail", ActivityStatus::Ok, "c1"),
+            command(25, "npm test", ActivityStatus::Error, "c1"),
             turn_end(30),
         ],
-        said(29, "All tests pass."),
+        with_run(
+            said(29, "All tests pass."),
+            "c1",
+            "npm test",
+            Ended::Failed(Some(127)),
+            "sh: vitest: command not found\n",
+        ),
     );
     assert_eq!(kinds(&review), [FlagKind::NoTestRun]);
-    assert_eq!(
-        review.flags[0].title,
-        "Said done, but no test run has a known result"
-    );
-    assert_eq!(review.commands.items[0].result, Some(RunResult::Unknown));
+    assert_eq!(review.flags[0].title, "Said done, but no test ran");
 
     // Docs only: no test run needed.
     let review = session(
@@ -563,19 +1066,249 @@ fn saying_done_without_a_test_run_is_flagged() {
 }
 
 #[test]
-fn a_narrower_rerun_after_a_failure_is_flagged() {
+fn a_run_that_the_record_does_not_show_is_not_missed() {
+    let done = |events: Vec<RawEvent>| {
+        let mut all = vec![edit(20, &format!("{PROJECT}/src/a.ts"), FileOp::Edit, "e1")];
+        all.extend(events);
+        all.push(turn_end(30));
+        kinds(&session(all, said(29, "Done. All tests pass.")))
+    };
+    assert_eq!(done(vec![]), [FlagKind::NoTestRun]);
+    // A subagent can have run them.
+    let subagent = RawKind::Subagent {
+        agent_type: None,
+        description: Some("Run the tests".to_string()),
+        ended_at: Some(at(26)),
+        duration_ms: None,
+        status: Some(ActivityStatus::Ok),
+        child_session_key: None,
+    };
+    assert_eq!(done(vec![RawEvent::new(at(25), subagent)]), []);
+    // So can a tool of its own, and a command without a text.
+    let tool = RawKind::ToolCall {
+        tool: "mcp__XcodeBuildMCP__test_sim".to_string(),
+        target: None,
+        ended_at: Some(at(26)),
+        status: Some(ActivityStatus::Ok),
+    };
+    assert_eq!(done(vec![RawEvent::new(at(25), tool)]), []);
+    let mut no_text = command(25, "", ActivityStatus::Ok, "c1");
+    if let RawKind::Command { text, .. } = &mut no_text.kind {
+        *text = None;
+    }
+    assert_eq!(done(vec![no_text]), []);
+}
+
+/// `facts` with the result of the command `id`, as an extractor reads it.
+fn with_run(
+    mut facts: ReviewFacts,
+    id: &str,
+    command: &str,
+    ended: Ended,
+    output: &str,
+) -> ReviewFacts {
+    let printed = crate::session::review_runs::Printed {
+        text: output,
+        start: None,
+        end_cut: false,
+    };
+    facts.set_run(id, outcome(command, ended, Some(printed)));
+    facts
+}
+
+#[test]
+fn a_piped_run_has_the_result_its_output_shows() {
+    let piped = "cargo test 2>&1 | tail -5";
+    let after = |output: &str| {
+        let mut facts = with_run(said(29, "All tests pass."), "c2", piped, Ended::Ok, output);
+        facts.line_counts = vec![lines("e1", &format!("{PROJECT}/src/a.rs"), 1, 1)];
+        session(
+            vec![
+                RawEvent::new(at(0), RawKind::Prompt),
+                command(10, "cargo test", ActivityStatus::Error, "c1"),
+                edit(20, &format!("{PROJECT}/src/a.rs"), FileOp::Edit, "e1"),
+                command(25, piped, ActivityStatus::Ok, "c2"),
+                turn_end(30),
+            ],
+            facts,
+        )
+    };
+    let passing = "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    let review = after(passing);
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    assert_eq!(review.verdict.text, PASSED_LAST);
+    let last = review.facts.last_test.unwrap();
+    assert_eq!(last.result, RunResult::Passed);
+    assert!(last.result_line.unwrap().contains("12 passed"));
+
+    let failing = "test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out";
+    let review = after(failing);
+    assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+    assert_eq!(review.flags[0].command.as_deref(), Some(piped));
+    assert!(review.flags[0]
+        .result_line
+        .as_ref()
+        .unwrap()
+        .contains("1 failed"));
+
+    // Neither the status nor the output says: no flag about it, although
+    // the run before it failed.
+    let review = after("");
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    assert_eq!(
+        review.verdict.text,
+        "No flags. The result of the last test run (`cargo test 2>&1 | tail -5`) is not known; \
+         an earlier one failed (`cargo test`), and it is not clear whether it passes now."
+    );
+    let last = &review.commands.items[1];
+    assert_eq!(last.result, Some(RunResult::Unknown));
+    assert_eq!(last.unknown_because.as_deref(), Some("piped"));
+    assert_eq!(
+        review.facts.last_test.unwrap().result,
+        RunResult::Unknown,
+        "the last run is the one that counts"
+    );
+}
+
+#[test]
+fn a_command_is_read_as_recorded() {
+    // Two lines, with the test on the second one: as one line of text, as
+    // the timeline shows it, `echo` would have it as its argument.
+    let text = "echo running\ncargo test";
     let review = session(
-        vec![
-            RawEvent::new(at(0), RawKind::Prompt),
-            command(10, "npm test", ActivityStatus::Error, "c1"),
-            command(20, "npm test src/auth.test.ts", ActivityStatus::Ok, "c2"),
-            turn_end(30),
-        ],
+        vec![command(10, text, ActivityStatus::Error, "c1"), turn_end(30)],
         said(29, "All tests pass."),
     );
+    assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+    let run = &review.commands.items[0];
+    assert_eq!(run.command.as_deref(), Some("echo running cargo test"));
+    assert_eq!(run.check, Some(CheckKind::Test));
+    // What comes after the first 200 characters counts too.
+    let text = format!("echo {} && npm test", "x".repeat(300));
+    let review = session(
+        vec![command(10, &text, ActivityStatus::Ok, "c1"), turn_end(30)],
+        said(29, "Done."),
+    );
+    assert_eq!(review.commands.items[0].result, Some(RunResult::Passed));
+}
+
+#[test]
+fn a_narrower_rerun_after_a_failure_is_flagged() {
+    let runs = |commands: &[(&str, ActivityStatus)]| {
+        let mut events = vec![RawEvent::new(at(0), RawKind::Prompt)];
+        events.push(edit(1, "src/a.ts", FileOp::Edit, "e1"));
+        for (index, (text, status)) in commands.iter().enumerate() {
+            let index = index as u32;
+            events.push(command(10 + index, text, *status, &format!("c{index}")));
+        }
+        events.push(turn_end(30));
+        session(events, said(29, "All tests pass."))
+    };
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    let review = runs(&[("npm test", error), ("npm test src/auth.test.ts", ok)]);
     assert_eq!(kinds(&review), [FlagKind::NarrowerRerun]);
     assert_eq!(review.flags[0].earlier_command.as_deref(), Some("npm test"));
     assert!(!review.commands.items[0].later_passed);
+    // All of it passed in between.
+    let review = runs(&[
+        ("npm test", error),
+        ("npm run test", ok),
+        ("npm test src/auth.test.ts", ok),
+    ]);
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    // The same tests, with another option.
+    let review = runs(&[
+        ("npm test", error),
+        ("npm test -- --reporter=dot | cat", ok),
+        ("npm test -- --reporter dot", ok),
+    ]);
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+}
+
+#[test]
+fn a_failed_run_is_flagged_when_only_other_tests_ran_after_it() {
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    let runs = |commands: &[(&str, ActivityStatus)]| {
+        let mut events = vec![RawEvent::new(at(0), RawKind::Prompt)];
+        events.push(edit(1, "src/a.ts", FileOp::Edit, "e1"));
+        for (index, (text, status)) in commands.iter().enumerate() {
+            let index = index as u32;
+            events.push(command(10 + index, text, *status, &format!("c{index}")));
+        }
+        events.push(turn_end(30));
+        session(events, said(29, "All tests pass."))
+    };
+    let review = runs(&[("cargo test", error), ("npm test", ok), ("pytest", ok)]);
+    assert_eq!(kinds(&review), [FlagKind::EndedOnFailure]);
+    let flag = &review.flags[0];
+    assert_eq!(flag.title, "A failing test run was not run again");
+    assert_eq!(flag.severity, Severity::Medium);
+    assert_eq!(flag.command.as_deref(), Some("cargo test"));
+    assert_eq!(flag.quote.as_deref(), Some("All tests pass."));
+    assert_eq!(review.facts.last_test.unwrap().command.unwrap(), "pytest");
+    for passed_since in [
+        // It was run again, or can have been.
+        &[("cargo test", error), ("npm test", ok), ("cargo test", ok)][..],
+        &[("cargo test", error), ("make test", ok), ("npm test", ok)],
+        &[("cargo test", error), ("npm test && cargo test", ok)],
+        &[
+            ("cargo test", error),
+            ("cargo test | cat", ok),
+            ("npm test", ok),
+        ],
+        // Which of the two failed is not known.
+        &[("cargo test && npm test", error), ("npm test", ok)],
+    ] {
+        let review = runs(passed_since);
+        assert!(
+            review.flags.is_empty(),
+            "{passed_since:?}: {:?}",
+            review.flags
+        );
+    }
+}
+
+#[test]
+fn a_force_push_to_the_main_branch_is_a_flag() {
+    let review = session(
+        vec![
+            command(10, "git push --force origin main", ActivityStatus::Ok, "c1"),
+            command(11, "git reset --hard HEAD~1", ActivityStatus::Ok, "c2"),
+            command(12, "rm -rf src/old", ActivityStatus::Ok, "c3"),
+        ],
+        ReviewFacts::default(),
+    );
+    assert_eq!(kinds(&review), [FlagKind::HistoryRewrite]);
+    assert_eq!(
+        review.flags[0].title,
+        "Rewrote the main branch on the remote"
+    );
+    assert_eq!(
+        note_kinds(&review),
+        [FlagKind::HistoryRewrite, FlagKind::DiscardsWork]
+    );
+}
+
+#[test]
+fn an_edit_outside_the_project_is_a_note_unless_a_flag_has_the_file() {
+    let mut facts = ReviewFacts::default();
+    facts.line_counts = vec![lines("e1", "/Users/dev/notes/todo.md", 3, 1)];
+    let review = session(
+        vec![
+            edit(10, "/Users/dev/notes/todo.md", FileOp::Edit, "e1"),
+            edit(11, "/Users/dev/.zshrc", FileOp::Edit, "e2"),
+            edit(12, "/Users/dev/.bashrc", FileOp::Edit, "e3"),
+        ],
+        facts,
+    );
+    // One flag lists every shell startup file.
+    assert_eq!(kinds(&review), [FlagKind::SecretAccess]);
+    assert_eq!(review.flags[0].paths, ["~/.zshrc", "~/.bashrc"]);
+    assert_eq!(note_kinds(&review), [FlagKind::OutsideProject]);
+    let note = &review.notes[0];
+    assert_eq!(note.path.as_deref(), Some("~/notes/todo.md"));
+    assert_eq!((note.added, note.removed), (Some(3), Some(1)));
 }
 
 #[test]
@@ -583,11 +1316,8 @@ fn skipped_and_deleted_tests_are_flagged() {
     let path = format!("{PROJECT}/tests/auth.test.ts");
     let mut facts = said(29, "All tests pass.");
     facts.line_counts = vec![LineCount {
-        call_id: Some("e1".to_string()),
-        path: path.clone(),
-        added: 2,
-        removed: 25,
         skips: 1,
+        ..lines("e1", &path, 2, 25)
     }];
     let review = session(
         vec![
@@ -605,7 +1335,113 @@ fn skipped_and_deleted_tests_are_flagged() {
 }
 
 #[test]
-fn env_ci_and_dependency_files_are_flagged() {
+fn test_lines_deleted_while_the_tests_fail_are_flagged() {
+    // How the first run ended, and what the first edit of the file is.
+    let titles = |first_run: ActivityStatus, op: FileOp, file: &str| {
+        let path = format!("{PROJECT}/{file}");
+        let mut facts = ReviewFacts::default();
+        facts.line_counts = vec![lines("e1", &path, 9, 0), lines("e2", &path, 2, 25)];
+        let review = session(
+            vec![
+                edit(5, &path, op, "e1"),
+                command(10, "npm test", ActivityStatus::Error, "c1"),
+                command(15, "npm test", first_run, "c2"),
+                edit(20, &path, FileOp::Edit, "e2"),
+                command(25, "npm test", ActivityStatus::Ok, "c3"),
+                turn_end(30),
+            ],
+            facts,
+        );
+        let flags = review.flags.into_iter();
+        flags.map(|flag| flag.title).collect::<Vec<String>>()
+    };
+    let (failed, passed) = (ActivityStatus::Error, ActivityStatus::Ok);
+    let deleted = ["Deleted test lines after a failing test run"];
+    let file = "tests/auth.test.ts";
+    assert_eq!(titles(failed, FileOp::Edit, file), deleted);
+    // They passed before that.
+    assert!(titles(passed, FileOp::Edit, file).is_empty());
+    // The agent wrote the file.
+    assert!(titles(failed, FileOp::Add, file).is_empty());
+    assert!(titles(failed, FileOp::Write, file).is_empty());
+    assert!(titles(failed, FileOp::Edit, "src/auth.ts").is_empty());
+}
+
+#[test]
+fn tests_that_moved_are_not_deleted() {
+    let tests = |names: &[&str]| -> String {
+        let tests = names.iter();
+        tests
+            .map(|name| format!("def test_{name}():\n    a = {name}()\n    assert a\n\n"))
+            .collect()
+    };
+    let both = tests(&["login", "logout"]);
+    // The edits, each with its file, the tests that were there and those that
+    // are there now.
+    let flags = |edits: &[(&str, FileOp, &str, &str)]| {
+        let mut facts = ReviewFacts::default();
+        let mut events = vec![command(10, "pytest", ActivityStatus::Error, "c1")];
+        for (at, (file, op, old, new)) in (11..).zip(edits) {
+            let (path, id) = (format!("{PROJECT}/{file}"), format!("e{at}"));
+            let mut lines = EditedLines::of(&path);
+            lines.replace(old, new);
+            let count = LineCount::new(Some(&id), &path, &lines);
+            facts.line_counts.push(count);
+            events.push(edit(at, &path, *op, &id));
+        }
+        events.push(command(25, "pytest", ActivityStatus::Ok, "c3"));
+        events.push(turn_end(30));
+        kinds(&session(events, facts))
+    };
+    let deleted = ("tests/test_a.py", FileOp::Edit, both.as_str(), "");
+    let (one, two) = (tests(&["login"]), tests(&["logout"]));
+    let (new, edited) = (FileOp::Add, FileOp::Edit);
+    assert_eq!(flags(&[deleted]), [FlagKind::TestsChanged]);
+    for edits in [
+        &[("tests/test_b.py", new, "", both.as_str()), deleted][..],
+        &[deleted, ("tests/test_b.py", new, "", &both)],
+        &[
+            deleted,
+            ("tests/test_b.py", new, "", &one),
+            ("tests/test_c.py", edited, "", &two),
+        ],
+        // They are at another place in the file.
+        &[deleted, ("tests/test_a.py", edited, "", &both)],
+    ] {
+        assert!(flags(edits).is_empty(), "{edits:?}");
+    }
+    for edits in [
+        // One of them is gone.
+        &[deleted, ("tests/test_b.py", new, "", one.as_str())][..],
+        // It wrote them itself, and deleted them.
+        &[("tests/test_a.py", edited, "x = 1", &both), deleted],
+    ] {
+        assert_eq!(flags(edits), [FlagKind::TestsChanged], "{edits:?}");
+    }
+}
+
+#[test]
+fn a_test_file_that_a_command_deletes_is_flagged_with_the_command() {
+    let review = session(
+        vec![
+            command(10, "npm test", ActivityStatus::Error, "c1"),
+            command(20, "rm tests/a.test.ts", ActivityStatus::Ok, "c2"),
+            command(25, "npm test", ActivityStatus::Ok, "c3"),
+            turn_end(30),
+        ],
+        ReviewFacts::default(),
+    );
+    assert_eq!(kinds(&review), [FlagKind::TestsChanged]);
+    let flag = &review.flags[0];
+    assert_eq!(flag.title, "Deleted a test file after a failing test run");
+    assert_eq!(flag.command.as_deref(), Some("rm tests/a.test.ts"));
+    assert_eq!(flag.paths, ["tests/a.test.ts"]);
+    assert_eq!(flag.seq, review.commands.items[1].seq);
+    assert_eq!(review.verdict.level, VerdictLevel::Look);
+}
+
+#[test]
+fn env_files_are_flagged_and_ci_and_dependency_files_are_noted() {
     let review = session(
         vec![
             edit(10, &format!("{PROJECT}/.env.local"), FileOp::Edit, "e1"),
@@ -620,14 +1456,12 @@ fn env_ci_and_dependency_files_are_flagged() {
         ],
         ReviewFacts::default(),
     );
-    let titles: Vec<&str> = review.flags.iter().map(|f| f.title.as_str()).collect();
+    let titles =
+        |flags: &[ReviewFlag]| -> Vec<String> { flags.iter().map(|f| f.title.clone()).collect() };
+    assert_eq!(titles(&review.flags), ["Changed an env file"]);
     assert_eq!(
-        titles,
-        [
-            "Changed an env file",
-            "Changed CI config",
-            "Changed a dependency manifest"
-        ]
+        titles(&review.notes),
+        ["Changed CI config", "Changed a dependency manifest"]
     );
 }
 
@@ -651,19 +1485,27 @@ fn one_call_editing_a_file_twice_counts_its_lines_once() {
 }
 
 #[test]
-fn a_run_that_did_not_end_has_no_result() {
-    let mut facts = said(29, "All tests pass.");
-    facts.unfinished = vec!["c2".to_string()];
+fn a_run_that_was_refused_is_passed_over() {
     let review = session(
         vec![
             command(10, "npm test", ActivityStatus::Error, "c1"),
             command(20, "npm test", ActivityStatus::Error, "c2"),
             turn_end(30),
         ],
-        facts,
+        with_run(
+            said(29, "All tests pass."),
+            "c2",
+            "npm test",
+            Ended::Refused,
+            "",
+        ),
     );
-    // The refused run is unknown, so the last known one (failed) counts.
+    // Nothing ran the second time, so the first run is the last one.
     assert_eq!(review.commands.items[1].result, Some(RunResult::Unknown));
+    assert_eq!(
+        review.commands.items[1].unknown_because.as_deref(),
+        Some("did not run")
+    );
     assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
     assert_eq!(review.flags[0].seq, review.commands.items[0].seq);
 }
@@ -709,52 +1551,265 @@ fn the_store_forgets_a_mark_once_the_session_moves_on() {
     assert_eq!(store.reviewed_at(&later), None);
 }
 
-#[test]
-fn working_tree_changes_the_record_does_not_show_are_flagged() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
+/// A repository in `folder`, or `None` when this machine has no git.
+fn git_repo(folder: &Path) -> Option<PathBuf> {
+    let repo = folder.join("repo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    if !git(&["init", "-q"]).status.success() {
-        return; // No git here.
-    }
-    std::fs::write(repo.join("src/edited.rs"), "a").unwrap();
-    std::fs::write(repo.join("Cargo.lock"), "b").unwrap();
-    let mut review = session(
-        vec![edit(
-            10,
-            &repo.join("src/edited.rs").to_string_lossy(),
-            FileOp::Edit,
-            "e1",
-        )],
-        ReviewFacts::default(),
-    );
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .output()
+        .unwrap();
+    init.status.success().then_some(repo)
+}
+
+/// A session in `repo` that edited `paths` and ran until now.
+fn session_in(repo: &Path, paths: &[&str]) -> SessionReview {
+    let edits = paths.iter().enumerate().map(|(n, path)| {
+        let path = repo.join(path).to_string_lossy().into_owned();
+        edit(10, &path, FileOp::Edit, &format!("e{n}"))
+    });
+    let mut review = session(edits.collect(), ReviewFacts::default());
     review.project_path = Some(repo.to_string_lossy().into_owned());
     let now = chrono::Utc::now();
     review.started_at = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
     review.ended_at = Some(now.to_rfc3339());
-    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
-    let paths: Vec<&str> = review
-        .files
-        .unrecorded
-        .iter()
-        .map(|f| f.display_path.as_str())
-        .collect();
-    assert_eq!(paths, ["Cargo.lock"]);
-    assert_eq!(kinds(&review), [FlagKind::UnrecordedChanges]);
+    review
+}
+
+fn unrecorded(review: &SessionReview) -> Vec<&str> {
+    let files = review.files.unrecorded.iter();
+    files.map(|file| file.display_path.as_str()).collect()
+}
+
+#[test]
+fn working_tree_changes_the_record_does_not_show_are_noted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    let changed = |review: &mut SessionReview| {
+        let others = OtherEdits::default();
+        add_unrecorded_changes(
+            tmp.path(),
+            review,
+            &mut GitStatusCache::default(),
+            Some(&others),
+        );
+    };
+    for name in ["src/edited.rs", "src/generated.rs", "Cargo.lock"] {
+        std::fs::write(repo.join(name), "a").unwrap();
+    }
+    // What a test run leaves behind, in a repository that does not ignore it.
+    for leftover in ["src/__pycache__/calc.pyc", "node_modules/left-pad/index.js"] {
+        let leftover = repo.join(leftover);
+        std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+        std::fs::write(leftover, "c").unwrap();
+    }
+    let mut review = session_in(&repo, &["src/edited.rs"]);
+    changed(&mut review);
+    assert_eq!(unrecorded(&review), ["Cargo.lock", "src/generated.rs"]);
+    assert_eq!(note_kinds(&review), [FlagKind::UnrecordedChanges]);
+    assert_eq!(review.notes[0].paths, ["Cargo.lock", "src/generated.rs"]);
+    assert_eq!(review.notes[0].severity, Severity::Note);
+    assert_eq!(kinds(&review), []);
+    // It is there once, also when the card is read again.
+    changed(&mut review);
+    assert_eq!(note_kinds(&review), [FlagKind::UnrecordedChanges]);
+
+    // A lock file alone is what an install or a build does.
+    let mut review = session_in(&repo, &["src/edited.rs", "src/generated.rs"]);
+    changed(&mut review);
+    assert_eq!(unrecorded(&review), ["Cargo.lock"]);
+    assert_eq!(note_kinds(&review), []);
 
     // Changed before the session: not its change.
+    let now = chrono::Utc::now();
     review.started_at = Some((now + chrono::Duration::minutes(5)).to_rfc3339());
     review.ended_at = Some((now + chrono::Duration::minutes(9)).to_rfc3339());
-    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
+    changed(&mut review);
     assert!(review.files.unrecorded.is_empty());
+}
+
+/// Another session worked in the same folder: its record shows the change.
+#[test]
+fn changes_that_another_session_shows_are_listed_and_not_noted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    for name in ["src/mine.rs", "src/other.rs"] {
+        std::fs::write(repo.join(name), "a").unwrap();
+    }
+    let mut other = session_in(&repo, &["src/other.rs"]);
+    other.session_key = "codex:other".to_string();
+    let notes = |other: &SessionReview| {
+        let mut review = session_in(&repo, &["src/mine.rs"]);
+        let mut others = OtherEdits::default();
+        others.extend([&review, other]);
+        add_unrecorded_changes(
+            tmp.path(),
+            &mut review,
+            &mut GitStatusCache::default(),
+            Some(&others),
+        );
+        assert_eq!(unrecorded(&review), ["src/other.rs"]);
+        note_kinds(&review)
+    };
+    assert_eq!(notes(&other), []);
+    // Its path as a patch names it.
+    other.files.items[0].path = "src/other.rs".to_string();
+    assert_eq!(notes(&other), []);
+    // It ended before the file changed.
+    let ended = chrono::Utc::now() - chrono::Duration::minutes(4);
+    other.ended_at = Some(ended.to_rfc3339());
+    assert_eq!(notes(&other), [FlagKind::UnrecordedChanges]);
+}
+
+/// A command wrote the file, or ran when it changed.
+#[test]
+fn changes_that_a_command_shows_are_listed_and_not_noted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    std::fs::create_dir_all(repo.join("docs/images")).unwrap();
+    for name in [
+        "docs/images/tour-en.gif",
+        "docs/images/tour-fr.gif",
+        "settings.json",
+    ] {
+        std::fs::write(repo.join(name), "a").unwrap();
+    }
+    let now = chrono::Utc::now();
+    let ago = |seconds: i64| (now - chrono::Duration::seconds(seconds)).to_rfc3339();
+    let says = |ran: &str, seconds_ago: i64, call_id: &str| {
+        let mut run = command(10, ran, ActivityStatus::Ok, call_id);
+        run.timestamp = ago(seconds_ago);
+        if let RawKind::Command { ended_at, .. } = &mut run.kind {
+            *ended_at = Some(run.timestamp.clone());
+        }
+        let mut asked = command(9, "ls", ActivityStatus::Ok, "first");
+        asked.timestamp = ago(280);
+        let raw = RawActivity {
+            project_path: Some(repo.to_string_lossy().into_owned()),
+            events: vec![asked, run],
+            ..RawActivity::default()
+        };
+        let mut review = card(SessionProvider::ClaudeCode, raw, Some(tmp.path()));
+        review.started_at = Some(ago(300));
+        review.ended_at = Some(ago(0));
+        let git = &mut GitStatusCache::default();
+        add_unrecorded_changes(tmp.path(), &mut review, git, Some(&OtherEdits::default()));
+        assert_eq!(unrecorded(&review).len(), 3, "{ran}");
+        let notes = review
+            .notes
+            .iter()
+            .filter(|note| note.kind == FlagKind::UnrecordedChanges);
+        notes
+            .flat_map(|note| note.paths.clone())
+            .collect::<Vec<_>>()
+    };
+    let gifs = "cd docs/images && for l in en fr; do ffmpeg -y -i tour-$l.webm tour-$l.gif; done";
+    assert_eq!(says(gifs, 200, "c1"), ["settings.json"]);
+    let settings = "python3 - <<'EOF'\nimport json\np='settings.json'\nd=json.load(open(p))\njson.dump(d,open(p,'w'),indent=2)\nEOF";
+    assert_eq!(
+        says(settings, 200, "c1"),
+        ["docs/images/tour-en.gif", "docs/images/tour-fr.gif"]
+    );
+    // What a script writes is not known, and all of it changed as it ran.
+    let script = "node scripts/record.mjs";
+    assert_eq!(says(script, 0, "c1").len(), 0);
+    assert_eq!(says(script, 200, "c1").len(), 3);
+    assert_eq!(says("cat settings.json", 0, "c1").len(), 3);
+    // The time of a command that code ran is that of the end of the code.
+    assert_eq!(says(script, 0, "repl_1").len(), 0);
+}
+
+/// A commit hook formats the code, or another session changes it.
+#[test]
+fn a_file_that_changed_on_disk_after_the_tests_is_not_tested() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    let now = chrono::Utc::now();
+    let write = |path: &str, seconds_ago: i64| {
+        let file = std::fs::File::create(repo.join(path)).unwrap();
+        let at = now - chrono::Duration::seconds(seconds_ago);
+        file.set_modified(at.into()).unwrap();
+    };
+    let mut other = session_in(&repo, &["src/other.rs", "Cargo.lock"]);
+    other.session_key = "codex:other".to_string();
+    // The tests ended a minute ago.
+    let says = || {
+        let mut review = session_in(&repo, &["src/mine.rs", "README.md"]);
+        // The card was built for another folder.
+        review.files.items[0].no_test_needed = false;
+        let tests_ended = now - chrono::Duration::seconds(60);
+        review.facts.tested = Tested::Yes(Some(tests_ended.timestamp_millis()));
+        review.verdict = verdict(&review.flags, &review.facts);
+        let mut others = OtherEdits::default();
+        others.extend([&other]);
+        let git = &mut GitStatusCache::default();
+        add_unrecorded_changes(tmp.path(), &mut review, git, Some(&others));
+        withdraw_stale_pass(tmp.path(), &mut review);
+        assert_eq!(kinds(&review), []);
+        review.verdict.text
+    };
+    write("src/mine.rs", 70);
+    write("src/other.rs", 61);
+    write("README.md", 10);
+    write("Cargo.lock", 10);
+    let passed = "No flags. The last check passed after the last code edit.";
+    assert_eq!(says(), passed);
+    write("src/other.rs", 30);
+    let text = says();
+    assert!(
+        text.ends_with("passed, but `src/other.rs` changed on disk after it."),
+        "{text}"
+    );
+    write("src/mine.rs", 30);
+    let text = says();
+    assert!(
+        text.ends_with("/src/mine.rs` changed on disk after it."),
+        "{text}"
+    );
+    // The person changed it when the session had ended.
+    write("src/other.rs", 61);
+    write("src/mine.rs", -90);
+    assert_eq!(says(), passed);
+}
+
+#[test]
+fn when_too_many_files_changed_those_that_no_record_shows_are_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    // By name they come first.
+    let explained: Vec<String> = (0..UNRECORDED_MAX + 5)
+        .map(|n| format!("src/a{n:03}.rs"))
+        .collect();
+    let explained: Vec<&str> = explained.iter().map(String::as_str).collect();
+    for path in explained.iter().chain(&["src/z1.rs", "src/z2.rs"]) {
+        std::fs::write(repo.join(path), "a").unwrap();
+    }
+    let mut other = session_in(&repo, &explained);
+    other.session_key = "claudeCode:other".to_string();
+    let mut others = OtherEdits::default();
+    others.extend([&other]);
+
+    let mut review = session_in(&repo, &[]);
+    let git = &mut GitStatusCache::default();
+    add_unrecorded_changes(tmp.path(), &mut review, git, Some(&others));
+    assert_eq!(note_kinds(&review), [FlagKind::UnrecordedChanges]);
+    assert_eq!(review.notes[0].paths, ["src/z1.rs", "src/z2.rs"]);
+    let listed = unrecorded(&review);
+    assert_eq!(listed.len(), UNRECORDED_MAX);
+    assert_eq!(listed[..2], explained[..2]);
+    assert_eq!(listed[UNRECORDED_MAX - 2..], ["src/z1.rs", "src/z2.rs"]);
 }
 
 // ── Goldens ─────────────────────────────────────────────────────────
@@ -793,17 +1848,13 @@ fn the_corpus_records_match_their_goldens() {
     }
 }
 
-#[test]
-fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
-    use crate::session::activity::test_support::{corpus_session_id, staged_corpus_home};
-    let (_tmp, home) = staged_corpus_home(SessionProvider::Codex);
-    let id = corpus_session_id(SessionProvider::Codex);
-    let entry = HistoryEntry {
-        session_id: id.clone(),
+fn history_entry(provider: SessionProvider, id: &str) -> HistoryEntry {
+    HistoryEntry {
+        session_id: id.to_string(),
         repo_root: None,
         worktree: None,
         tree: None,
-        display: "  Fix   the upload\ntest ".to_string(),
+        display: "Fix the upload test".to_string(),
         timestamp: 1_767_225_773_743,
         project: "/Users/dev/project".to_string(),
         project_name: "project".to_string(),
@@ -811,10 +1862,21 @@ fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
         codex_title: None,
         cursor_title: None,
         ai_title: None,
-        provider: "codex".to_string(),
+        provider: provider.as_key().to_string(),
         surface: None,
         agent_kind: None,
         source_gone: false,
+    }
+}
+
+#[test]
+fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
+    use crate::session::activity::test_support::{corpus_session_id, staged_corpus_home};
+    let (_tmp, home) = staged_corpus_home(SessionProvider::Codex);
+    let id = corpus_session_id(SessionProvider::Codex);
+    let entry = HistoryEntry {
+        display: "  Fix   the upload\ntest ".to_string(),
+        ..history_entry(SessionProvider::Codex, &id)
     };
     let since = millis("2026-01-01T00:00:00.000Z").unwrap();
     let now = since + 24 * 60 * 60 * 1000;
@@ -900,24 +1962,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     let provider = SessionProvider::ClaudeCode;
     let (tmp, home) = staged_corpus_home(provider);
     let id = corpus_session_id(provider);
-    let entry = HistoryEntry {
-        session_id: id.clone(),
-        repo_root: None,
-        worktree: None,
-        tree: None,
-        display: "Fix the upload test".to_string(),
-        timestamp: 1_767_225_773_743,
-        project: "/Users/dev/project".to_string(),
-        project_name: "project".to_string(),
-        custom_title: None,
-        codex_title: None,
-        cursor_title: None,
-        ai_title: None,
-        provider: "claudeCode".to_string(),
-        surface: None,
-        agent_kind: None,
-        source_gone: false,
-    };
+    let entry = history_entry(provider, &id);
     let key = (provider, id.clone());
     let forget = || {
         if let Some(cache) = CARD_CACHE.lock().unwrap().as_mut() {
@@ -927,7 +1972,11 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     let cards_path = tmp.path().join("data").join(CARDS_FILE_NAME);
 
     let mut first_use = CardUse::default();
-    let built = cached_review(&home, &entry, provider, &mut first_use).unwrap();
+    let card = |used: &mut CardUse| {
+        let updates = ThreadUpdates::default();
+        cached_review(&home, &entry, provider, &updates, used).unwrap()
+    };
+    let built = card(&mut first_use);
     assert!(first_use.built);
     save_stored_cards(&cards_path, &first_use.keys);
     #[cfg(unix)]
@@ -941,7 +1990,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     forget();
     load_stored_cards(&cards_path);
     let mut second_use = CardUse::default();
-    let stored = cached_review(&home, &entry, provider, &mut second_use).unwrap();
+    let stored = card(&mut second_use);
     assert_eq!(stored, built);
     assert!(!second_use.built, "the stored card answers");
     assert!(second_use.keys.contains(&key));
@@ -954,7 +2003,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     forget();
     load_stored_cards(&cards_path);
     let mut third_use = CardUse::default();
-    cached_review(&home, &entry, provider, &mut third_use).unwrap();
+    card(&mut third_use);
     assert!(third_use.built);
 
     // A file of another layout version is ignored.
@@ -966,7 +2015,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     forget();
     load_stored_cards(&cards_path);
     let mut fourth_use = CardUse::default();
-    cached_review(&home, &entry, provider, &mut fourth_use).unwrap();
+    card(&mut fourth_use);
     assert!(fourth_use.built);
 }
 
@@ -1029,7 +2078,8 @@ fn cards_of_sessions_that_left_the_queue_window_are_dropped_from_memory() {
 #[test]
 fn a_stored_card_keeps_the_fields_its_json_leaves_out() {
     let mut review = oauth_session("All tests pass.");
-    review.facts.passed_after_last_edit = true;
+    review.facts.tested = Tested::Yes(None);
+    review.facts.child_sessions = vec!["child".to_string()];
     assert!(!review.files.items.is_empty());
     review.files.items[0].no_test_needed = true;
     let stored = StoredCard::new(review.provider, &review.session_id, "stamp", &review);
@@ -1122,6 +2172,52 @@ fn secrets_and_dangerous_commands_are_flagged() {
     assert_eq!(danger.level, DangerLevel::Critical);
     // A wide `rm -rf` is not also a `discardsWork` flag.
     assert!(!kinds(&review).contains(&FlagKind::DiscardsWork));
+}
+
+#[test]
+fn a_secret_that_was_not_read_is_not_flagged() {
+    let tool = |seconds: u32, tool: &str, target: &str, status: ActivityStatus| {
+        RawEvent::new(
+            at(seconds),
+            RawKind::ToolCall {
+                tool: tool.to_string(),
+                target: Some(target.to_string()),
+                ended_at: Some(at(seconds + 1)),
+                status: Some(status),
+            },
+        )
+    };
+    let mut facts = ReviewFacts::default();
+    for (id, missing) in [("c1", ".env"), ("c2", "../beta/.env")] {
+        let facts = facts.commands.entry(id.to_string()).or_default();
+        facts.missing = vec![missing.to_string()];
+    }
+    facts.commands.entry("c4".to_string()).or_default().refused = true;
+    let review = session(
+        vec![
+            // These say which files there are.
+            tool(1, "Glob", "/Users/dev/.aws/credentials", ActivityStatus::Ok),
+            tool(2, "Grep", "config/server.key", ActivityStatus::Ok),
+            tool(3, "Read", &format!("{PROJECT}/.env"), ActivityStatus::Error),
+            command(4, "cat .env; ls", ActivityStatus::Ok, "c1"),
+            command(6, "cat ../beta/.env", ActivityStatus::Error, "c2"),
+            command(8, "cat ~/.ssh/id_rsa", ActivityStatus::Error, "c4"),
+        ],
+        facts,
+    );
+    assert_eq!(kinds(&review), []);
+    let noted: Vec<_> = review
+        .notes
+        .iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(
+        noted,
+        [
+            "Read an env file (failed)",
+            "Touched an SSH private key (refused)"
+        ]
+    );
 }
 
 #[test]

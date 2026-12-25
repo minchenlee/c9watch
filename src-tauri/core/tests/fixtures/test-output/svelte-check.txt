@@ -1,0 +1,17 @@
+######## exit 1: npx svelte-check
+Loading svelte-check in workspace: /work/js-svelte-bad
+Getting Svelte diagnostics...
+
+/work/js-svelte-bad/src/A.svelte:2:7
+Error: Type 'string' is not assignable to type 'number'. (ts)
+<script lang="ts">
+  let n: number = "x";
+</script>
+
+====================================
+svelte-check found 1 error and 0 warnings in 1 file
+######## exit 0: npx svelte-check
+Loading svelte-check in workspace: /work/js-svelte
+Getting Svelte diagnostics...
+
+svelte-check found 0 errors and 0 warnings

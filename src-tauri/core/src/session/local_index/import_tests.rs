@@ -312,6 +312,45 @@ fn a_source_that_is_back_is_marked_present() {
     assert!(!session(&index, &claude()).source_gone());
 }
 
+/// Codex compresses a rollout it has not written for a week and turns it
+/// back when the thread is resumed: the session is never gone.
+#[test]
+fn a_compressed_codex_source_is_not_gone() {
+    use crate::session::rollout_file;
+    let fx = Fixture::new();
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    let before = session(&index, &codex());
+    let days = index.cost_days_for(&[codex()]).unwrap();
+    assert!(!days.is_empty());
+
+    let compressed = rollout_file::test_support::compress_for_test(&fx.codex_rollout());
+    // Before the next import: the row still names the plain file.
+    assert!(!read::source_is_missing(&before));
+    let report = fx.import(&mut index, NOW + DAY);
+    assert_eq!((report.marked_gone, report.activity_failed), (0, 0));
+    let after = session(&index, &codex());
+    let source = after.source.as_ref().unwrap();
+    assert_eq!(source.path, compressed.to_string_lossy());
+    assert_eq!(after.activity, before.activity);
+    assert_eq!(index.cost_days_for(&[codex()]).unwrap(), days);
+    assert!(!fx.import(&mut index, NOW + 2 * DAY).changed_anything());
+
+    // Turned back.
+    let bytes = {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let mut reader = rollout_file::open(&compressed).unwrap();
+        reader.read_to_end(&mut bytes).unwrap();
+        bytes
+    };
+    fs::write(fx.codex_rollout(), bytes).unwrap();
+    fs::remove_file(&compressed).unwrap();
+    assert!(!read::source_is_missing(&after));
+    fs::remove_file(fx.codex_rollout()).unwrap();
+    assert!(read::source_is_missing(&after));
+}
+
 #[test]
 fn an_unreadable_provider_root_marks_nothing_gone() {
     let fx = Fixture::new();
@@ -1207,12 +1246,15 @@ fn summaries_of_an_older_stored_version_are_read_again() {
             row.activity_fingerprint.as_deref(),
             Some(activity_fingerprint(&stored).as_str())
         );
-        assert!(activity_fingerprint(&stored).starts_with("a3:"));
+        let version = format!("a{STORED_SUMMARY_VERSION}:");
+        assert!(activity_fingerprint(&stored).starts_with(&version));
     }
     let raw = rusqlite::Connection::open(&fx.index_path).unwrap();
     let versions: i64 = raw
         .query_row(
-            "SELECT COUNT(*) FROM sessions WHERE activity_schema = 3",
+            &format!(
+                "SELECT COUNT(*) FROM sessions WHERE activity_schema = {STORED_SUMMARY_VERSION}"
+            ),
             [],
             |row| row.get(0),
         )

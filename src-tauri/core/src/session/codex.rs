@@ -14,6 +14,7 @@ use super::agent_liveness::{
     SysinfoCodexOpenFileProbe,
 };
 use super::parser::MessageType;
+use super::rollout_file::{self, RolloutReader};
 use super::source::{
     AgentKind, DetectedSession, DetectionDiagnostics, SessionDetectorError, SessionProvider,
     SessionSource, SessionSurface,
@@ -710,6 +711,11 @@ impl CodexSessionSource {
         if discovery_due {
             let mut next_index = HashMap::new();
             for path in collect_rollout_paths(&self.sessions_root) {
+                // Not written for a week, so neither live nor the parent
+                // of a live thread.
+                if rollout_file::is_compressed(&path) {
+                    continue;
+                }
                 let age = rollout_age_secs(&path, wall_now);
                 if age <= LINKED_PARENT_CEILING_SECS {
                     if let Some(thread_id) = thread_id_from_rollout_filename(&path) {
@@ -779,9 +785,17 @@ impl CodexSessionSource {
             }
         }
 
+        // A compressed rollout never grows and is read from its start.
+        let compressed = rollout_file::is_compressed(path);
+        let content_len = if compressed {
+            rollout_file::content_len(path)
+        } else {
+            stamp.len
+        };
         let previous = self.cache.get(path).cloned();
         let must_reset = match previous.as_ref() {
             None => true,
+            Some(_) if compressed => true,
             Some(entry) => {
                 let structurally_replaced = stamp.identity != entry.stamp.identity
                     || stamp.len < entry.offset
@@ -835,9 +849,13 @@ impl CodexSessionSource {
             previous.expect("cache entry exists")
         };
 
-        let mut file = File::open(path)?;
-        file.seek(SeekFrom::Start(entry.offset))?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(if compressed {
+            rollout_file::open(path)?
+        } else {
+            let mut file = File::open(path)?;
+            file.seek(SeekFrom::Start(entry.offset))?;
+            RolloutReader::Plain(file)
+        });
         if self.capture_tool_messages {
             let mut line = Vec::new();
             loop {
@@ -859,7 +877,7 @@ impl CodexSessionSource {
                 entry.logical_prefix_hash = hash_bytes(entry.logical_prefix_hash, &line);
                 apply_rollout_line(&mut entry.summary, &line, self.include_tools);
                 if let Some(cb) = on_progress.as_mut() {
-                    cb(entry.offset, stamp.len);
+                    cb(entry.offset, content_len);
                 }
             }
         } else {
@@ -899,7 +917,9 @@ impl CodexSessionSource {
             }
         }
         entry.stamp = stamp;
-        entry.signature = file_signature(path, entry.offset).unwrap_or_default();
+        if !compressed {
+            entry.signature = file_signature(path, entry.offset).unwrap_or_default();
+        }
         #[cfg(test)]
         {
             self.parse_count += 1;
@@ -1692,8 +1712,8 @@ struct MonitorLine {
 /// A JSONL reader that stops at one newline. It retains only a small prefix
 /// until the header identifies a relevant record; ignored records drain with a
 /// fixed buffer, while relevant records are captured for one semantic parse.
-struct JsonlLineReader<'a> {
-    reader: &'a mut BufReader<File>,
+struct JsonlLineReader<'a, R> {
+    reader: &'a mut BufReader<R>,
     bytes_read: u64,
     logical_prefix_hash: u64,
     complete: bool,
@@ -1704,8 +1724,8 @@ struct JsonlLineReader<'a> {
     capture_overflowed: bool,
 }
 
-impl<'a> JsonlLineReader<'a> {
-    fn new(reader: &'a mut BufReader<File>, logical_prefix_hash: u64) -> Self {
+impl<'a, R: Read> JsonlLineReader<'a, R> {
+    fn new(reader: &'a mut BufReader<R>, logical_prefix_hash: u64) -> Self {
         Self {
             reader,
             bytes_read: 0,
@@ -1739,7 +1759,7 @@ impl<'a> JsonlLineReader<'a> {
     }
 }
 
-impl Read for JsonlLineReader<'_> {
+impl<R: Read> Read for JsonlLineReader<'_, R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         if output.is_empty() || self.complete || self.eof {
             return Ok(0);
@@ -1784,7 +1804,7 @@ impl Read for JsonlLineReader<'_> {
 }
 
 fn read_monitor_line(
-    reader: &mut BufReader<File>,
+    reader: &mut BufReader<impl Read>,
     logical_prefix_hash: u64,
 ) -> io::Result<MonitorLine> {
     let mut line_reader = JsonlLineReader::new(reader, logical_prefix_hash);
@@ -1868,6 +1888,9 @@ fn hash_file_region(file: &mut File, start: u64, len: u64) -> io::Result<u64> {
     hash_sample(file, len).map(|(hash, _)| hash)
 }
 
+/// Every rollout under `root`, each in the form that counts
+/// ([`rollout_file`]).
+///
 /// A full discovery reads directory entries and metadata only. It is throttled
 /// by `FULL_DISCOVERY_INTERVAL_SECS`; JSONL content is parsed only for recently
 /// modified paths and linked ancestors.
@@ -1885,19 +1908,22 @@ pub(crate) fn collect_rollout_paths(root: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             if path.is_dir() {
                 pending.push((path, depth + 1));
-            } else if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_rollout_file_name)
-            {
+            } else if plain_file_name(&path).is_some_and(is_rollout_file_name) {
                 paths.push(path);
             }
         }
     }
+    rollout_file::keep_one_form(&mut paths);
     paths
 }
 
-/// Whether a file name is a Codex rollout: `rollout-<timestamp>-<thread-id>.jsonl`.
+/// The name of the rollout at `path` in its plain form.
+fn plain_file_name(path: &Path) -> Option<&str> {
+    rollout_file::plain_name(path.file_name()?.to_str()?)
+}
+
+/// Whether a file name is a plain Codex rollout, the only form a live
+/// thread has: `rollout-<timestamp>-<thread-id>.jsonl`.
 pub(crate) fn is_rollout_file_name(name: &str) -> bool {
     name.starts_with("rollout-") && name.ends_with(".jsonl")
 }
@@ -1907,9 +1933,7 @@ fn thread_rollout_suffix(thread_id: &str) -> String {
 }
 
 fn path_matches_thread(path: &Path, suffix: &str) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
+    plain_file_name(path).is_some_and(|name| name.starts_with("rollout-") && name.ends_with(suffix))
 }
 
 fn collect_thread_rollouts(sessions_root: &Path, suffix: &str) -> Vec<PathBuf> {
@@ -1942,12 +1966,17 @@ fn resolve_thread_rollout_paths_with_cache(
         }
     }
     paths.retain(|path| path.is_file());
+    rollout_file::keep_one_form(&mut paths);
     paths.sort();
     paths
 }
 
+/// The thread id in a rollout's file name, in either form.
 pub(crate) fn thread_id_from_rollout_filename(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
+    let name = path.file_name()?.to_str()?;
+    let stem = Path::new(rollout_file::plain_name(name).unwrap_or(name))
+        .file_stem()?
+        .to_str()?;
     if stem.len() < 36 {
         return None;
     }
@@ -2430,9 +2459,9 @@ pub(crate) fn find_codex_conversation_under_with_progress(
     let mut last_error = None;
     let file_lens: Vec<u64> = paths
         .iter()
-        .map(|path| fs::metadata(path).map(|meta| meta.len()).unwrap_or(0))
+        .map(|path| rollout_file::content_len(path))
         .collect();
-    let total: u64 = file_lens.iter().sum();
+    let total = file_lens.iter().copied().fold(0, u64::saturating_add);
     on_progress(0, total);
     let mut read_acc = 0u64;
     for (path, file_len) in paths.into_iter().zip(file_lens) {
@@ -4062,6 +4091,101 @@ mod tests {
         assert_eq!(*reports.last().unwrap(), (total, total));
         assert!(reports.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         assert!(reports.iter().all(|(_, reported)| *reported == total));
+    }
+
+    const COMPRESSED_THREAD: &str = "01a139cc-0000-7000-8000-00000000c0de";
+
+    /// A thread with one rollout, written now, in the day folder of `now`.
+    fn thread_of_today(root: &Path, now: DateTime<Local>, lines: &[String]) -> PathBuf {
+        let day = root.join(now.format("%Y/%m/%d").to_string());
+        fs::create_dir_all(&day).unwrap();
+        let name = format!("rollout-2026-07-13T00-00-00-{COMPRESSED_THREAD}.jsonl");
+        write_lines(&day.join(&name), lines, true);
+        day.join(name)
+    }
+
+    fn prompts(messages: &[CodexMessage]) -> Vec<&str> {
+        messages.iter().map(|m| m.content.as_str()).collect()
+    }
+
+    #[test]
+    fn a_compressed_conversation_reads_the_same_with_its_progress() {
+        let temp = TempDir::new().unwrap();
+        let mut lines = root_fixture(Value::String("cli".into()), "codex-tui");
+        // Longer than one read of the file.
+        lines.extend((0..5_000).map(|n| {
+            event(
+                "2026-07-13T00:00:03Z",
+                "event_msg",
+                serde_json::json!({"type":"agent_message","message":format!("step {}", n * 7919)}),
+            )
+        }));
+        let path = thread_of_today(temp.path(), Local::now(), &lines);
+        let total = fs::metadata(&path).unwrap().len();
+        let read = || {
+            let mut reports = Vec::new();
+            let messages = find_codex_conversation_under_with_progress(
+                temp.path(),
+                COMPRESSED_THREAD,
+                true,
+                &mut |read, reported_total| reports.push((read, reported_total)),
+            )
+            .unwrap();
+            assert_eq!(reports[0], (0, total));
+            assert_eq!(*reports.last().unwrap(), (total, total));
+            assert!(reports.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+            assert!(reports.len() > lines.len());
+            messages
+        };
+        let plain = read();
+        assert_eq!(plain.len(), 5_001);
+        let compressed = rollout_file::test_support::compress_for_test(&path);
+        assert!(fs::metadata(&compressed).unwrap().len() < total);
+        assert_eq!(read(), plain);
+
+        // Resumed, with the compressed file not removed yet: the plain one
+        // counts, and nothing is there twice.
+        lines.push(event(
+            "2026-07-13T00:00:04Z",
+            "event_msg",
+            serde_json::json!({"type":"user_message","message":"resumed"}),
+        ));
+        write_lines(&path, &lines, true);
+        let resumed = find_codex_conversation_under(temp.path(), COMPRESSED_THREAD, true).unwrap();
+        assert_eq!(resumed.len(), 5_002);
+        assert_eq!(prompts(&resumed).last(), Some(&"resumed"));
+    }
+
+    /// Part of a conversation is never shown as if it was all of it.
+    #[test]
+    fn a_damaged_compressed_conversation_is_an_error() {
+        let temp = TempDir::new().unwrap();
+        let lines = root_fixture(Value::String("cli".into()), "codex-tui");
+        let path = thread_of_today(temp.path(), Local::now(), &lines);
+        let compressed = rollout_file::test_support::compress_for_test(&path);
+        let bytes = fs::read(&compressed).unwrap();
+        fs::write(&compressed, &bytes[..bytes.len() - 8]).unwrap();
+        let result = find_codex_conversation_under(temp.path(), COMPRESSED_THREAD, true);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_compressed_thread_is_known_but_never_live() {
+        let temp = TempDir::new().unwrap();
+        let now = Local::now();
+        let lines = root_fixture(Value::String("vscode".into()), "Codex Desktop");
+        let path = thread_of_today(temp.path(), now, &lines);
+        let live = |source: &mut CodexSessionSource| source.detect_at(now).unwrap().0.len();
+        let mut source = CodexSessionSource::at_root(temp.path().to_path_buf());
+        assert_eq!(live(&mut source), 1);
+
+        rollout_file::test_support::compress_for_test(&path);
+        assert_eq!(live(&mut source), 0);
+        let mut source = CodexSessionSource::at_root(temp.path().to_path_buf());
+        assert_eq!(live(&mut source), 0);
+        assert_eq!(source.parse_count_for_test(), 0);
+        assert!(source.contains_session_id(COMPRESSED_THREAD));
+        assert_eq!(collect_rollout_paths(temp.path()).len(), 1);
     }
 
     #[test]

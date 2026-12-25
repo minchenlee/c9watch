@@ -768,6 +768,12 @@ impl RawFilter {
         self.may_hold_reader(std::fs::File::open(path)?, RAW_FILTER_CHUNK)
     }
 
+    /// [`may_hold_file`](Self::may_hold_file) for a Codex rollout, plain or
+    /// compressed.
+    fn may_hold_rollout(&self, path: &Path) -> std::io::Result<bool> {
+        self.may_hold_reader(super::rollout_file::open(path)?, RAW_FILTER_CHUNK)
+    }
+
     fn may_hold_reader(
         &self,
         mut reader: impl std::io::Read,
@@ -818,7 +824,7 @@ fn codex_threads_that_may_hold(
                 while let Some(snapshot) = listing.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let may_hold = snapshot
                         .rollout_paths()
-                        .any(|path| filter.may_hold_file(path).unwrap_or(true));
+                        .any(|path| filter.may_hold_rollout(path).unwrap_or(true));
                     if may_hold {
                         found.lock().unwrap().insert(snapshot.thread_id.clone());
                     }

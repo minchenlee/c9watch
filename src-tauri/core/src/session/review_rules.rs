@@ -1,424 +1,244 @@
 //! Rules over command text and the agent's last message, for
 //! [`super::review`]. No model is asked: each rule is a list of words.
 
-use super::review::{CheckKind, CommandRisk};
+use super::command_files::{placed, Placed};
+use super::review::CommandRisk;
+use super::review_deletes::{deleted_by, is_made_again};
 use super::sanitize::truncate_chars;
+use super::shell::{program_at, program_name, segments, skip_options};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::LazyLock;
 
 /// A quote of the agent's message is cut to this many characters.
 const QUOTE_MAX_CHARS: usize = 200;
 
-// ── Shell text ──────────────────────────────────────────────────────
-
-/// One simple command of a shell line, and the operator after it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Segment {
-    /// Words without their quotes. A quoted word stays one word, so the
-    /// text of `git commit -m "…"` is not read as commands.
-    pub words: Vec<String>,
-    /// `&&`, `||`, `|`, `;`, `&` or `` (the end).
-    pub op: &'static str,
-}
-
-/// The simple commands of `command`, in order. Heredoc bodies are dropped
-/// (`cat <<EOF … EOF`), and `bash -c '<script>'` is read as its script.
-pub(crate) fn segments(command: &str) -> Vec<Segment> {
-    let mut out = Vec::new();
-    split_segments(&strip_heredocs(command), &mut out, 0);
-    out
-}
-
-fn split_segments(text: &str, out: &mut Vec<Segment>, depth: u32) {
-    let chars: Vec<char> = text.chars().collect();
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut i = 0;
-    let push_word = |word: &mut String, in_word: &mut bool, words: &mut Vec<String>| {
-        if *in_word {
-            words.push(std::mem::take(word));
-            *in_word = false;
-        }
-    };
-    let finish = |words: &mut Vec<String>, op: &'static str, out: &mut Vec<Segment>| {
-        let taken = std::mem::take(words);
-        // `bash -c '<script>'`: the script's commands, in its place.
-        let shell = taken
-            .iter()
-            .position(|w| matches!(w.rsplit('/').next(), Some("bash" | "sh" | "zsh")));
-        if let Some(at) = shell.filter(|_| depth < 3) {
-            if taken.get(at + 1).map(String::as_str) == Some("-c")
-                || taken.get(at + 1).map(String::as_str) == Some("-lc")
-            {
-                if let Some(script) = taken.get(at + 2) {
-                    let before = out.len();
-                    split_segments(script, out, depth + 1);
-                    if out.len() > before && !op.is_empty() {
-                        if let Some(last) = out.last_mut() {
-                            last.op = op;
-                        }
-                    }
-                    return;
-                }
-            }
-        }
-        if !taken.is_empty() {
-            out.push(Segment { words: taken, op });
-        } else if !op.is_empty() {
-            // `cmd &` then a newline: the `&` stays.
-            if let Some(last) = out.last_mut().filter(|last| last.op.is_empty()) {
-                last.op = op;
-            }
-        }
-    };
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '\'' => {
-                in_word = true;
-                i += 1;
-                while i < chars.len() && chars[i] != '\'' {
-                    word.push(chars[i]);
-                    i += 1;
-                }
-            }
-            '"' => {
-                in_word = true;
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    if chars[i] == '\\' && i + 1 < chars.len() {
-                        i += 1;
-                    }
-                    word.push(chars[i]);
-                    i += 1;
-                }
-            }
-            '\\' if i + 1 < chars.len() => {
-                if chars[i + 1] != '\n' {
-                    word.push(chars[i + 1]);
-                    in_word = true;
-                }
-                i += 1;
-            }
-            ' ' | '\t' => push_word(&mut word, &mut in_word, &mut words),
-            '&' if (i > 0 && matches!(chars[i - 1], '>' | '<'))
-                || chars.get(i + 1) == Some(&'>') =>
-            {
-                // A redirection (`2>&1`, `&>file`), not an operator.
-                word.push(c);
-                in_word = true;
-            }
-            '&' | '|' | ';' | '\n' => {
-                push_word(&mut word, &mut in_word, &mut words);
-                let next = chars.get(i + 1).copied();
-                let op = match (c, next) {
-                    ('&', Some('&')) => {
-                        i += 1;
-                        "&&"
-                    }
-                    ('|', Some('|')) => {
-                        i += 1;
-                        "||"
-                    }
-                    ('|', Some('&')) => {
-                        i += 1;
-                        "|"
-                    }
-                    ('&', _) => "&",
-                    ('|', _) => "|",
-                    _ => ";",
-                };
-                finish(&mut words, op, out);
-            }
-            _ => {
-                word.push(c);
-                in_word = true;
-            }
-        }
-        i += 1;
-    }
-    push_word(&mut word, &mut in_word, &mut words);
-    finish(&mut words, "", out);
-}
-
-/// `command` without heredoc bodies: from a line holding `<<TAG` (or
-/// `<<-TAG`, `<<'TAG'`, `<<"TAG"`) up to the line that is `TAG`.
-fn strip_heredocs(command: &str) -> String {
-    let mut out = String::new();
-    let mut until: Option<String> = None;
-    for line in command.lines() {
-        if let Some(tag) = &until {
-            if line.trim() == tag {
-                until = None;
-            }
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-        if let Some(at) = line.find("<<") {
-            let rest = line[at + 2..].trim_start_matches('-').trim_start();
-            if rest.starts_with('<') {
-                continue; // `<<<` is a here-string.
-            }
-            let tag: String = rest
-                .trim_start_matches(['\'', '"'])
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !tag.is_empty() {
-                until = Some(tag);
-            }
-        }
-    }
-    out
-}
-
-/// The words of a simple command, lowercased, after `VAR=value`
-/// assignments and wrappers that run the real command (`npx`, `time`,
-/// `timeout 300`, `uv run --with x`...).
-fn program_words(words: &[String]) -> Vec<String> {
-    let lower: Vec<String> = words
-        .iter()
-        .skip_while(|word| word.contains('=') && !word.starts_with('-'))
-        .map(|word| word.to_ascii_lowercase())
-        .collect();
-    let mut at = 0;
-    while let Some(first) = lower.get(at).map(String::as_str) {
-        let first = first.rsplit('/').next().unwrap_or(first);
-        let next = lower.get(at + 1).map(String::as_str);
-        at += match first {
-            "npx" | "pnpx" | "bunx" | "time" | "sudo" | "exec" | "nice" | "command" => 1,
-            "env" => {
-                1 + lower[at + 1..]
-                    .iter()
-                    .take_while(|w| w.contains('=') || w.starts_with('-'))
-                    .count()
-            }
-            "timeout" | "gtimeout" => {
-                1 + lower[at + 1..]
-                    .iter()
-                    .take_while(|w| w.starts_with('-'))
-                    .count()
-                    + 1
-            }
-            "uv" | "poetry" | "pipenv" | "pdm" | "hatch" if next == Some("run") => {
-                // `uv run --with x pytest`: skip the run's own options.
-                let mut skip = 2;
-                while let Some(word) = lower.get(at + skip) {
-                    if matches!(word.as_str(), "--with" | "--python" | "-p" | "--env-file") {
-                        skip += 2;
-                    } else if word.starts_with('-') {
-                        skip += 1;
-                    } else {
-                        break;
-                    }
-                }
-                skip
-            }
-            "bundle" if next == Some("exec") => 2,
-            "python" | "python3" if next == Some("-m") => 2,
-            _ => break,
-        };
-    }
-    lower.into_iter().skip(at).collect()
-}
-
-// ── Tests and checks ────────────────────────────────────────────────
-
-/// Whether a command runs tests (`test`) or a build, lint or type check
-/// (`check`). A test in any of its commands makes it a test run.
-pub fn check_kind(command: &str) -> Option<CheckKind> {
-    let mut found = None;
-    for segment in segments(command) {
-        match segment_check_kind(&segment.words) {
-            Some(CheckKind::Test) => return Some(CheckKind::Test),
-            Some(CheckKind::Check) => found = Some(CheckKind::Check),
-            None => {}
-        }
-    }
-    found
-}
-
-/// Why the exit status of a test or check command does not tell whether
-/// the tests passed, if it does not: the run is piped into another
-/// command, followed by `||`, `;` or `&`, or put in the background.
-pub fn status_unknown_because(command: &str) -> Option<&'static str> {
-    let segments = segments(command);
-    let pipefail = segments.iter().any(|s| {
-        s.words.first().is_some_and(|w| w == "set")
-            && s.words
-                .iter()
-                .any(|w| w == "pipefail" || w.contains("o pipefail"))
-    });
-    // From the first test or check on: `npm test; npm run lint` exits with
-    // the lint's status, so a failing test would read as passed.
-    let first_check = segments
-        .iter()
-        .position(|s| segment_check_kind(&s.words).is_some())?;
-    let after = &segments[first_check..];
-    for (index, segment) in after.iter().enumerate() {
-        let is_last = index + 1 == after.len();
-        match segment.op {
-            "|" if !pipefail => return Some("piped"),
-            "||" => return Some("followed by ||"),
-            "&" => return Some("in the background"),
-            ";" if !is_last => return Some("followed by another command"),
-            _ => {}
-        }
-    }
-    None
-}
-
-fn segment_check_kind(words: &[String]) -> Option<CheckKind> {
-    let words = program_words(words);
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let (program, rest) = words.split_first()?;
-    let program = program.rsplit('/').next().unwrap_or(program);
-    let is_test_word = |word: &str| word == "test" || word.starts_with("test:") || word == "tests";
-    // The first word that is not an option (`cargo +nightly -q test`,
-    // `pnpm -C web test`, `npm --prefix web test`).
-    let sub_at = |rest: &[&str]| {
-        let mut i = 0;
-        while let Some(word) = rest.get(i) {
-            if word.starts_with('+') {
-                i += 1;
-            } else if matches!(
-                *word,
-                "-c" | "-C"
-                    | "--prefix"
-                    | "--dir"
-                    | "--cwd"
-                    | "-w"
-                    | "--workspace"
-                    | "--filter"
-                    | "-F"
-                    | "--manifest-path"
-                    | "-p"
-                    | "--package"
-            ) {
-                i += 2;
-            } else if word.starts_with('-') {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        i
-    };
-    let at = sub_at(rest);
-    let sub = rest.get(at).copied().unwrap_or("");
-    let after_sub = rest.get(at + 1..).unwrap_or(&[]);
-    match program {
-        "pytest" | "py.test" | "jest" | "vitest" | "mocha" | "rspec" | "phpunit" | "ctest"
-        | "tox" | "nox" | "unittest" | "ava" | "karma" | "bats" => Some(CheckKind::Test),
-        "playwright" | "cypress" if sub == "test" || sub == "run" => Some(CheckKind::Test),
-        "npm" | "pnpm" | "yarn" | "bun" => {
-            // `yarn workspace web test`, `npm run test`, `pnpm test`.
-            let (sub, after_sub) = if sub == "workspace" {
-                let next = after_sub.get(1).copied().unwrap_or("");
-                (next, after_sub.get(2..).unwrap_or(&[]))
-            } else {
-                (sub, after_sub)
-            };
-            let script = if sub == "run" || sub == "run-script" {
-                after_sub.first().copied().unwrap_or("")
-            } else {
-                sub
-            };
-            if is_test_word(script) || script == "t" {
-                Some(CheckKind::Test)
-            } else if [
-                "check",
-                "lint",
-                "build",
-                "typecheck",
-                "type-check",
-                "tsc",
-                "verify",
-            ]
-            .iter()
-            .any(|name| script == *name || script.starts_with(&format!("{name}:")))
-            {
-                Some(CheckKind::Check)
-            } else {
-                None
-            }
-        }
-        "cargo" => match sub {
-            "test" | "nextest" => Some(CheckKind::Test),
-            "check" | "clippy" | "build" => Some(CheckKind::Check),
-            _ => None,
-        },
-        "go" | "deno" | "swift" | "dotnet" | "mix" | "flutter" | "dart" | "zig" => match sub {
-            "test" => Some(CheckKind::Test),
-            "build" | "vet" | "check" | "analyze" | "lint" => Some(CheckKind::Check),
-            _ => None,
-        },
-        "mvn" | "gradle" | "gradlew" | "make" | "just" | "rake" => {
-            if rest.iter().any(|word| is_test_word(word)) {
-                Some(CheckKind::Test)
-            } else if rest
-                .iter()
-                .any(|word| matches!(*word, "check" | "build" | "lint" | "compile"))
-            {
-                Some(CheckKind::Check)
-            } else {
-                None
-            }
-        }
-        "tsc" | "svelte-check" | "vue-tsc" | "eslint" | "ruff" | "mypy" | "pyright" | "flake8"
-        | "pylint" | "golangci-lint" | "biome" | "clippy-driver" => Some(CheckKind::Check),
-        _ => None,
-    }
+/// The pattern `text`, where `\b` is between ASCII letters: that of Unicode
+/// makes a text with other letters slow to read.
+pub(super) fn pattern(text: &str) -> Regex {
+    Regex::new(&text.replace(r"\b", r"(?-u:\b)")).expect("a valid pattern")
 }
 
 // ── Risky commands ──────────────────────────────────────────────────
 
-/// What a command can lose, when it can: the strongest of its commands.
-/// A command that fails is not counted by the caller.
-pub fn command_risk(command: &str) -> Option<CommandRisk> {
-    segments(command)
-        .iter()
-        .filter_map(|segment| segment_risk(&segment.words))
-        .max_by_key(|risk| risk.rank())
+/// Where a command runs, for `git push` without the name of a branch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GitPlace<'a> {
+    /// The main branch is checked out. Not when that is not known.
+    pub on_main: bool,
+    /// The session's folder.
+    pub project: Option<&'a Path>,
 }
 
-/// Whether a command rewrites or drops git history in a way that can lose
-/// work or change a remote (`push --force`, `reset --hard`, `branch -D`,
-/// `filter-*`...). `rebase` and `commit --amend` are not counted: see
-/// [`command_risk`].
-pub fn rewrites_history(command: &str) -> bool {
-    command_risk(command) == Some(CommandRisk::RewritesHistory)
-}
-
-fn segment_risk(words: &[String]) -> Option<CommandRisk> {
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    // The program: the first word after `VAR=value` and wrappers.
-    let program = words.iter().position(|w| {
-        let name = w.rsplit('/').next().unwrap_or(w);
-        (w.starts_with('-') || !w.contains('='))
-            && !matches!(name, "sudo" | "env" | "time" | "command" | "exec" | "nice")
-    })?;
-    let first = words[program].rsplit('/').next().unwrap_or(words[program]);
-    if first != "git" && first != "rm" {
-        return None;
-    }
-    if first == "rm" {
-        return rm_risk(&words[program + 1..]);
-    }
-    // Skip git's own options (`-C <dir>`, `-c <k=v>`, `--no-pager`...).
-    let mut i = program + 1;
-    while let Some(word) = words.get(i) {
-        if matches!(*word, "-C" | "-c" | "--git-dir" | "--work-tree") {
-            i += 2;
-        } else if word.starts_with('-') {
-            i += 1;
-        } else {
-            break;
+impl GitPlace<'_> {
+    /// The place after the command `words`, which can go to another branch,
+    /// or to another repository. `is_sure`: it did run.
+    fn after(self, words: &[String], is_sure: bool) -> Self {
+        let is_main = |name: Option<&String>| name.is_some_and(|name| is_main_branch(name));
+        let on_main = match self.git(words) {
+            Some(("checkout" | "switch", args)) => {
+                let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+                let is_new = has(&[
+                    "-b",
+                    "-B",
+                    "-c",
+                    "-C",
+                    "--create",
+                    "--force-create",
+                    "--orphan",
+                ]);
+                let mut names = args
+                    .iter()
+                    .take_while(|arg| *arg != "--")
+                    .filter(|arg| !arg.starts_with('-'));
+                match (names.next(), names.next()) {
+                    // The branch before this one, or none.
+                    _ if has(&["-", "--detach", "-d"]) => false,
+                    (Some(name), _) if is_new => is_main_branch(name),
+                    // `git checkout src/app.ts`, `git checkout main -- a.ts`
+                    (Some(name), None) if !has_extension(name) && !has(&["--"]) => {
+                        is_main_branch(name)
+                    }
+                    _ => self.on_main,
+                }
+            }
+            Some(("branch", args))
+                if args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "-m" | "-M" | "--move")) =>
+            {
+                is_main(args.last())
+            }
+            _ => match program_at(words).map(|program| &words[program.at..]) {
+                Some([program, args @ ..]) if matches!(program.as_str(), "cd" | "pushd") => {
+                    self.on_main && args.first().is_none_or(|folder| self.is_here(folder))
+                }
+                // `gh pr checkout 12`
+                Some([program, args @ ..]) if program == "gh" => {
+                    self.on_main && !args.iter().any(|arg| arg == "checkout")
+                }
+                _ => return self,
+            },
+        };
+        Self {
+            on_main: on_main && (self.on_main || is_sure),
+            ..self
         }
     }
-    let sub = *words.get(i)?;
-    let args = &words[i + 1..];
+
+    /// The git command in `words` with its arguments, when it is one for the
+    /// repository of the session's folder.
+    fn git(self, words: &[String]) -> Option<(&str, &[String])> {
+        let program = program_at(words)?.at;
+        if program_name(&words[program]) != "git" {
+            return None;
+        }
+        let at = skip_options(words, program + 1, GIT_OPTIONS);
+        let is_other = words[program + 1..at.min(words.len())]
+            .windows(2)
+            .any(|pair| pair[0] == "-C" && !self.is_here(&pair[1]));
+        (!is_other).then_some(())?;
+        Some((words.get(at)?.as_str(), &words[at + 1..]))
+    }
+
+    /// Whether `folder` is in the session's folder.
+    fn is_here(self, folder: &str) -> bool {
+        // `cd "$(git rev-parse --show-toplevel)"`
+        folder.contains("--show-toplevel")
+            || (!folder.starts_with(['/', '~', '$', '-']) && !folder.contains(".."))
+            || self
+                .project
+                .is_some_and(|project| Path::new(folder).starts_with(project))
+    }
+}
+
+/// git's own options that take a value, before its command.
+pub(super) const GIT_OPTIONS: &[&str] = &["-C", "-c", "--git-dir", "--work-tree"];
+
+fn is_main_branch(name: &str) -> bool {
+    matches!(name, "main" | "master")
+}
+
+fn has_extension(name: &str) -> bool {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.rsplit_once('.').is_some_and(|(_, extension)| {
+        !extension.is_empty() && extension.chars().all(|c| c.is_ascii_alphabetic())
+    })
+}
+
+/// What a command can lose, when it can: each kind once, the strongest
+/// first. And the place after it. A command that fails is not counted by
+/// the caller.
+pub fn command_risks<'a>(command: &str, place: GitPlace<'a>) -> (Vec<CommandRisk>, GitPlace<'a>) {
+    let mut place = place;
+    let mut risks: Vec<CommandRisk> = Vec::new();
+    let mut before = "";
+    for Placed { segment, .. } in placed(&segments(command), place.project, None) {
+        for risk in segment_risks(&segment.words, place) {
+            if !risks.contains(&risk) {
+                risks.push(risk);
+            }
+        }
+        let is_sure = !segment.conditional && before != "||";
+        place = place.after(&segment.words, is_sure);
+        before = segment.op;
+    }
+    risks.sort_by_key(|risk| std::cmp::Reverse(risk.rank()));
+    (risks, place)
+}
+
+/// Whether a `git push` goes to the main branch: it names it (`origin main`,
+/// `HEAD:master`, `+main`), or all branches, or none while the main branch
+/// is checked out.
+fn pushes_main(args: &[&str], on_main: bool) -> bool {
+    let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(arg));
+    if has(&["--all", "--branches", "--mirror"]) {
+        return true;
+    }
+    let names: Vec<&&str> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
+    let refs = names.get(1..).unwrap_or_default();
+    if refs.is_empty() {
+        return on_main && !has(&["--tags"]);
+    }
+    refs.iter().any(|refspec| {
+        let refspec = refspec.trim_start_matches('+');
+        // Without `:` it goes to the branch of the same name; `:` alone is
+        // each branch that is there too.
+        match refspec.rsplit_once(':') {
+            Some((_, to)) => {
+                let to = to.trim_start_matches("refs/heads/");
+                is_main_branch(to) || matches!(to, "" | "*")
+            }
+            None if matches!(refspec, "HEAD" | "@") => on_main,
+            None => is_main_branch(refspec.trim_start_matches("refs/heads/")),
+        }
+    })
+}
+
+fn segment_risks(words: &[String], place: GitPlace) -> Vec<CommandRisk> {
+    let Some(program) = program_at(words).map(|program| program.at) else {
+        return Vec::new();
+    };
+    let args = |from: usize| -> Vec<&str> { words[from..].iter().map(String::as_str).collect() };
+    match program_name(&words[program]).as_str() {
+        "rm" => rm_risk(&words[program + 1..]).into_iter().collect(),
+        "git" => {
+            // After git's own options (`-C <dir>`, `--no-pager`...).
+            let at = skip_options(words, program + 1, GIT_OPTIONS);
+            let Some(sub) = words.get(at) else {
+                return Vec::new();
+            };
+            let args = args(at + 1);
+            let is_dry_run = |arg: &&str| match sub.as_str() {
+                "push" | "clean" if !arg.starts_with("--") && arg.starts_with('-') => {
+                    arg.contains('n')
+                }
+                _ => *arg == "--dry-run",
+            };
+            if args.iter().any(is_dry_run) {
+                return Vec::new();
+            }
+            let on_main = place.on_main && place.git(words).is_some();
+            let skips = match sub.as_str() {
+                "commit" => commits_without_hooks(&args),
+                "push" | "merge" | "am" => args.contains(&"--no-verify"),
+                _ => false,
+            };
+            let risk = git_risk(sub, &args, on_main);
+            risk.into_iter()
+                .chain(skips.then_some(CommandRisk::SkipsHooks))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `git commit --no-verify`, which is also `-n`: `git commit -nm text`.
+fn commits_without_hooks(args: &[&str]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if *arg == "--no-verify" {
+            return true;
+        }
+        let flags = arg.strip_prefix('-').unwrap_or_default();
+        if flags.starts_with('-') {
+            continue;
+        }
+        // The rest is the value of one that takes it.
+        let end = flags.find(['C', 'c', 'F', 'm', 't', 'u', 'S']);
+        if flags[..end.unwrap_or(flags.len())].contains('n') {
+            return true;
+        }
+        let has_value = end.is_some_and(|end| end + 1 < flags.len());
+        if !has_value && flags.ends_with(['C', 'c', 'F', 'm', 't']) {
+            args.next();
+        }
+    }
+    false
+}
+
+fn git_risk(sub: &str, args: &[&str], on_main: bool) -> Option<CommandRisk> {
     let has = |flag: &str| {
         args.iter()
             .any(|a| *a == flag || a.starts_with(&format!("{flag}=")))
@@ -427,24 +247,22 @@ fn segment_risk(words: &[String]) -> Option<CommandRisk> {
         args.iter()
             .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter))
     };
-    if has("--no-verify") && matches!(sub, "commit" | "push" | "merge" | "am") {
-        return Some(CommandRisk::SkipsHooks);
-    }
-    let risk = match sub {
+    match sub {
         "push" => {
-            if has("--force") || short('f') || has("--mirror") || has("--delete") || short('d') {
-                if has("--force-with-lease") && !(has("--force") || short('f')) {
-                    Some(CommandRisk::RewritesOwnHistory)
-                } else {
-                    Some(CommandRisk::RewritesHistory)
-                }
-            } else if has("--force-with-lease") || has("--force-if-includes") {
-                Some(CommandRisk::RewritesOwnHistory)
-            } else if args
-                .iter()
-                .any(|a| a.starts_with('+') || (a.starts_with(':') && a.len() > 1))
-            {
+            let forced = has("--force")
+                || short('f')
+                || has("--mirror")
+                || args.iter().any(|a| a.starts_with('+'));
+            let deletes = has("--delete")
+                || short('d')
+                || args.iter().any(|a| a.starts_with(':') && a.len() > 1);
+            let checked = has("--force-with-lease") || has("--force-if-includes");
+            if (forced || deletes || checked) && pushes_main(args, on_main) {
+                Some(CommandRisk::ForcesMain)
+            } else if forced || deletes {
                 Some(CommandRisk::RewritesHistory)
+            } else if checked {
+                Some(CommandRisk::RewritesOwnHistory)
             } else {
                 None
             }
@@ -475,53 +293,15 @@ fn segment_risk(words: &[String]) -> Option<CommandRisk> {
             Some(CommandRisk::DiscardsWork)
         }
         _ => None,
-    };
-    risk
+    }
 }
 
-/// `rm -rf <paths>`, unless every path is a build output or cache that is
-/// made again (`node_modules`, `dist`, `target`, `/tmp/…`).
-fn rm_risk(args: &[&str]) -> Option<CommandRisk> {
-    let flags: String = args
-        .iter()
-        .filter(|a| a.starts_with('-') && !a.starts_with("--"))
-        .flat_map(|a| a.chars())
-        .collect();
-    let recursive = flags.contains('r') || flags.contains('R') || args.contains(&"--recursive");
-    let force = flags.contains('f') || args.contains(&"--force");
-    if !(recursive && force) {
-        return None;
-    }
-    const REBUILT: &[&str] = &[
-        "node_modules",
-        "dist",
-        "build",
-        "target",
-        "out",
-        ".next",
-        ".nuxt",
-        ".svelte-kit",
-        ".turbo",
-        ".cache",
-        "coverage",
-        "__pycache__",
-        ".pytest_cache",
-        ".venv",
-        "venv",
-        ".parcel-cache",
-        "tmp",
-    ];
-    let paths: Vec<&&str> = args.iter().filter(|a| !a.starts_with('-')).collect();
-    let all_rebuilt = !paths.is_empty()
-        && paths.iter().all(|path| {
-            let path = path.trim_end_matches('/');
-            let last = path.rsplit('/').next().unwrap_or(path);
-            REBUILT.contains(&last)
-                || path.starts_with("/tmp/")
-                || path.starts_with("/private/tmp/")
-                || path.starts_with("$TMPDIR")
-        });
-    (!all_rebuilt).then_some(CommandRisk::DiscardsWork)
+/// `rm -rf <paths>`, unless every path is temporary or is made again
+/// (`node_modules`, `dist`, `/tmp/…`).
+fn rm_risk(args: &[String]) -> Option<CommandRisk> {
+    let paths = deleted_by(args)?;
+    let is_harmless = !paths.is_empty() && paths.iter().all(|path| is_made_again(Path::new(path)));
+    (!is_harmless).then_some(CommandRisk::DiscardsWork)
 }
 
 // ── The agent's last message ────────────────────────────────────────
@@ -542,6 +322,17 @@ pub enum ClaimStrength {
 pub struct Claim {
     pub quote: String,
     pub strength: ClaimStrength,
+    /// The sentence speaks of tests, a build or a check.
+    pub about_tests: bool,
+}
+
+impl Claim {
+    /// Whether the sentence speaks of tests, not of a build or a check.
+    pub fn is_of_tests(&self) -> bool {
+        const WORDS: &[&str] = &["test", "spec", "suite", "測試", "测试"];
+        let quote = self.quote.to_lowercase();
+        WORDS.iter().any(|word| quote.contains(word))
+    }
 }
 
 /// Phrases that say the tests pass or the work is done.
@@ -608,11 +399,80 @@ const NO_FAILURE: &[&str] = &[
     "no failing",
     "no warnings or errors",
     "error-free",
+    "沒有失敗",
+    "沒有錯誤",
+    "沒有任何失敗",
+    "沒有任何錯誤",
+    "無失敗",
+    "無錯誤",
+    "零失敗",
+    "零錯誤",
+    "0 失敗",
+    "0 項失敗",
+    "0 個失敗",
+    "0 錯誤",
+    "0 個錯誤",
+    "失敗 0",
+    "錯誤 0",
 ];
 
 /// Words that admit a failure when the sentence is about tests or a
 /// build (a sentence about "error messages" admits nothing).
-const FAILURE_WORDS: &[&str] = &["fail", "error", "broken", "crash", "panic", "失敗", "錯誤"];
+const FAILURE_WORDS: &[&str] = &[
+    "fail",
+    "error",
+    "broken",
+    "crash",
+    "panic",
+    "timed out",
+    "失敗",
+    "錯誤",
+    "逾時",
+    "超時",
+];
+
+/// Words that say of a failure in the same clause that it is gone: "fixed the
+/// failing test".
+const REPAIRS: &[&str] = &[
+    "fix",
+    "repair",
+    "resolv",
+    "correct",
+    "handl",
+    "no longer",
+    "修",
+    "解決",
+    "處理",
+    "排除",
+];
+
+/// Phrases that say of tests or a build that they did not run.
+const NOT_RUN: &[&str] = &[
+    "not run",
+    "n't run",
+    "not been run",
+    "n't been run",
+    "without running",
+    "not executed",
+    "not tested",
+    "untested",
+    "not verified",
+    "unverified",
+    "無法執行",
+    "無法跑",
+    "無法驗證",
+    "不能執行",
+    "未執行",
+    "未跑",
+    "未重跑",
+    "未驗證",
+    "未測試",
+    "沒有執行",
+    "沒有跑",
+    "沒有重跑",
+    "沒跑",
+    "尚未",
+];
 
 /// Phrases that admit a failure on their own.
 const ADMISSIONS: &[&str] = &[
@@ -654,41 +514,134 @@ const NEGATIONS: &[&str] = &[
     "didn't", "don't", "doesn't", "nothing", "沒", "未", "不",
 ];
 
-/// The sentence of `message` that claims success, when the message claims
-/// it and no sentence admits a failure. A sentence with both claims
-/// nothing (so "fixed the failing test" alone is no claim).
+/// Words that make what follows them in the sentence a case that may not be
+/// there: "if the tag is wrong, the tests pass".
+const CONDITIONS: &[&str] = &[
+    "if", "when", "once", "unless", "until", "assuming", "suppose", "如果", "若", "要是", "一旦",
+    "等到", "當",
+];
+
+/// Words shortly before a claim that make it a wish, a guess, a task or what
+/// another says: "the tests should all pass", "make sure the build passes".
+const NOT_CLAIMED: &[&str] = &[
+    "would",
+    "should",
+    "could",
+    "might",
+    "may",
+    "will",
+    "must",
+    "whether",
+    "ensure",
+    "ensures",
+    "make sure",
+    "expect",
+    "expects",
+    "expected",
+    "need to",
+    "needs to",
+    "have to",
+    "has to",
+    "want to",
+    "so that",
+    "can be",
+    "says",
+    "claims",
+    "states",
+    "應該",
+    "可能",
+    "是否",
+    "必須",
+    "需要",
+    "確保",
+];
+
+/// The sentence of `message` that claims success most, first of all about
+/// the tests, when the message claims it and nothing in it admits a failure:
+/// "312 passed, 1 timed out". "Fixed the failing test" neither claims nor
+/// admits one.
 pub fn claims_success(message: &str) -> Option<String> {
     claim_in(message).map(|claim| claim.quote)
 }
 
 /// [`claims_success`], with how strong the claim is.
 pub fn claim_in(message: &str) -> Option<Claim> {
-    let mut best: Option<(String, ClaimStrength)> = None;
+    // The sentence, how strong its claim is, and whether that is about tests.
+    let mut best: Option<(String, (ClaimStrength, bool))> = None;
     for sentence in sentences(message) {
         let lower = sentence.to_lowercase();
         let mut cleared = lower.clone();
         for phrase in NO_FAILURE {
             cleared = cleared.replace(phrase, " ");
         }
+        if admits_failure(&cleared) {
+            return None;
+        }
         let strength = claim_strength(&lower);
-        let admits = ADMISSIONS.iter().any(|w| has_word(&cleared, w, false))
-            || (FAILURE_WORDS.iter().any(|w| has_word(&cleared, w, false))
-                && TOPIC_WORDS.iter().any(|w| has_word(&cleared, w, false)))
+        let admits = has_one_of(&cleared, ADMISSIONS)
+            || (has_one_of(&cleared, FAILURE_WORDS) && has_one_of(&cleared, TOPIC_WORDS))
             || negated_claim(&lower);
         match (strength, admits) {
             (None, true) => return None,
             (Some(strength), false) => {
-                if best.as_ref().is_none_or(|(_, s)| strength > *s) {
-                    best = Some((sentence, strength));
+                let about_tests = TOPIC_WORDS.iter().any(|word| has_word(&lower, word, false));
+                let claim = (strength, about_tests);
+                if best.as_ref().is_none_or(|(_, best)| claim > *best) {
+                    best = Some((sentence, claim));
                 }
             }
             _ => {}
         }
     }
-    best.map(|(sentence, strength)| Claim {
+    best.map(|(sentence, (strength, about_tests))| Claim {
         quote: truncate_chars(sentence.trim(), QUOTE_MAX_CHARS),
         strength,
+        about_tests,
     })
+}
+
+fn has_one_of(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| has_word(text, word, false))
+}
+
+/// Whether a lowercased sentence says that something failed or did not run,
+/// whatever else it says.
+fn admits_failure(sentence: &str) -> bool {
+    // "1 failed", "2 個測試逾時"
+    static COUNTED: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?x) (?:^|[^\d.]) 0*[1-9]\d* \s*
+              (?:項|個|筆|支|條)? \s* (?:測試|tests?|specs?|checks?|cases?)? \s*
+              (?:仍|還是|還|still|are|is)? \s*
+              (?:失敗|錯誤|逾時|超時|沒過|未過|沒通過|未通過
+                |(?:fail(?:ed|ing|ures?|s)?|errors?|errored|timed\ out|broken)\b)",
+        )
+    });
+    // "13/14 tests pass", "14 項中 13 項通過"
+    static RATIO: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?x) \b (?<some>\d+) \s* (?:/|of|out\ of) \s* (?<all>\d+) \b
+              | (?<of>\d+) \s* (?:項|個|筆|支|條) \S{0,4}? 中 \D{0,3}? (?<few>\d+)",
+        )
+    });
+    let is_about_tests = has_one_of(sentence, TOPIC_WORDS);
+    let is_left_out = |found: regex::Captures| {
+        let number = |name: &str| found.name(name)?.as_str().parse::<u32>().ok();
+        let some = number("some").or_else(|| number("few"));
+        let all = number("all").or_else(|| number("of"));
+        matches!((some, all), (Some(some), Some(all)) if some < all)
+    };
+    let is_partial = has_one_of(sentence, &["pass", "green", "通過"])
+        && is_about_tests
+        && RATIO.captures_iter(sentence).any(is_left_out);
+    let clauses = sentence.split([',', ';', ':', '，', '；', '：']);
+    let is_admission = |clause: &str| {
+        !has_one_of(clause, REPAIRS)
+            && (COUNTED.is_match(clause) || (is_about_tests && has_one_of(clause, FAILURE_WORDS)))
+    };
+    is_partial
+        || (is_about_tests && has_one_of(sentence, NOT_RUN))
+        || clauses.into_iter().any(is_admission)
 }
 
 /// The strongest claim in a lowercased sentence that is not negated.
@@ -708,12 +661,26 @@ fn claim_strength(lower: &str) -> Option<ClaimStrength> {
     }
 }
 
-/// `word` is in `lower` as a whole word and no negation stands in the
-/// three words before it.
+/// `word` is in `lower` as a whole word, and what stands before it does not
+/// negate it or make it a case, a wish or a guess.
 fn has_claim(lower: &str, word: &str) -> bool {
     word_positions(lower, word, true)
         .into_iter()
-        .any(|start| !negated_before(&lower[..start]))
+        .map(|start| &lower[..start])
+        .any(|before| !negated_before(before) && !supposed_before(before))
+}
+
+/// Whether the words before a claim make it one of what may be, or of what
+/// another says.
+fn supposed_before(before: &str) -> bool {
+    if CONDITIONS.iter().any(|word| has_word(before, word, true)) {
+        return true;
+    }
+    // "I checked whether it can be read, and all tests pass" claims it.
+    let clause = before.rsplit([',', ';', ':', '，', '；', '：']).next();
+    let words: Vec<&str> = clause.unwrap_or(before).split_whitespace().collect();
+    let near = words[words.len().saturating_sub(5)..].join(" ");
+    NOT_CLAIMED.iter().any(|word| has_word(&near, word, true))
 }
 
 /// A claim word that is negated: "none of the tests passed".

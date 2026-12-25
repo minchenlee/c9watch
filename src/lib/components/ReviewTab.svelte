@@ -33,6 +33,7 @@
 	import ToolCallRow from './ToolCallRow.svelte';
 	import ChangesView from './ChangesView.svelte';
 	import { treeListRows, type TreeListRow } from '$lib/history-tree';
+	import { aboutOf, bySubagent, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, verdictParts, withResults } from '$lib/review-text';
 	import { worktreeLabel } from '$lib/project-group';
 
 	/** Rows a card section shows before "more". */
@@ -60,6 +61,8 @@
 	let cardScroll = $state<HTMLDivElement>();
 	let savedScroll = 0;
 	let timelineList = $state<{ step: (delta: number) => Promise<void> }>();
+	/** The groups of notes that are open, by key. */
+	let openNotes = $state<string[]>([]);
 	// Changes view of the selected session.
 	let changesOpen = $state(false);
 	let changesPath = $state<string | null>(null);
@@ -80,6 +83,9 @@
 	let flagIndex = $state<number | null>(null);
 	/** What else the timeline was opened for: a file or a command. */
 	let context = $state<string | null>(null);
+	/** The event it was opened at for one of these two. More than one flag or
+	 *  command can point at it: all that a subagent did do. */
+	let openedAt: string | null = null;
 	// The conversation, read once per session, for the calls' changes.
 	let conversation = $state.raw<Conversation | null>(null);
 	let conversationKey = $state<string | null>(null);
@@ -100,6 +106,7 @@
 		requestedKey = wanted;
 		filesOpen = false;
 		commandsOpen = false;
+		openNotes = [];
 		actionError = null;
 		closeTimeline();
 		reviewRequest.set(null);
@@ -155,9 +162,16 @@
 	/** The harnesses with review cards. */
 	const covered = PROVIDERS.filter((p) => providerHas(p.id, 'review')).map((p) => p.filterLabel);
 	let unsupportedFilter = $derived($providerFilter !== 'all' && !providerHas($providerFilter, 'review'));
-	let marked = $derived(new Map((selected?.flags ?? []).map((flag) => [`activity-${flag.seq}`, flag.title])));
+	let marked = $derived.by(() => {
+		const titles = new Map<string, string>();
+		for (const { seq, title } of selected?.flags ?? []) {
+			const before = titles.get(`activity-${seq}`);
+			titles.set(`activity-${seq}`, before ? `${before}\n${title}` : title);
+		}
+		return titles;
+	});
 	let canJump = $derived(liveSession !== null && canSessionAction(liveSession, 'open'));
-	let timelineEvents = $derived(timelineFromActivity(activity).events);
+	let timelineEvents = $derived(withResults(timelineFromActivity(activity).events, selected?.commands.items ?? []));
 	let inspectorModel = $derived(inspected ? inspectTimelineEvent(inspected) : null);
 
 	function select(review: SessionReview) {
@@ -168,6 +182,7 @@
 		requestedKey = null;
 		filesOpen = false;
 		commandsOpen = false;
+		openNotes = [];
 		actionError = null;
 		savedScroll = 0;
 		closeTimeline();
@@ -304,8 +319,7 @@
 		switch (level) {
 			case 'check': return 'Check before trusting';
 			case 'look': return 'Worth a look';
-			case 'passed': return 'Tests passed last';
-			default: return 'No rule matched';
+			default: return 'No flags';
 		}
 	}
 
@@ -324,28 +338,6 @@
 		return paths.length > shown ? `${names} +${paths.length - shown}` : names;
 	}
 
-	function commandNote(command: ReviewCommand): string {
-		if (command.result === 'unknown') return `result unknown${command.unknownBecause ? ` (${command.unknownBecause.split(' (')[0]})` : ''}`;
-		if (command.status === 'error') {
-			const exit = command.exitCode !== undefined ? `exit ${command.exitCode}` : 'failed';
-			return command.laterPassed ? `${exit}, later passed` : exit;
-		}
-		if (command.risk === 'rewritesOwnHistory') return 'rewrites own commits';
-		return command.status === 'ok' ? 'ok' : 'no result';
-	}
-
-	let lastRun = $derived(selected ? (selected.facts.lastTest ?? selected.facts.lastCheck ?? null) : null);
-	let lastRunLabel = $derived(selected?.facts.lastCheck && !selected?.facts.lastTest ? 'Last check' : 'Last test run');
-	let lastRunText = $derived.by(() => {
-		if (!lastRun) return { text: 'none', tone: 'none' };
-		const result = lastRun.result ?? (lastRun.status === 'error' ? 'failed' : 'passed');
-		if (result === 'unknown') return { text: 'result unknown', tone: 'warn' };
-		if (result === 'failed') return { text: 'failed', tone: 'bad' };
-		const after = lastRun.editedAfter ?? 0;
-		return after > 0
-			? { text: `passed, ${plural(after, 'file')} edited after`, tone: 'warn' }
-			: { text: 'passed', tone: 'ok' };
-	});
 	let factsLine = $derived.by(() => {
 		if (!selected) return [];
 		const f = selected.facts;
@@ -515,6 +507,7 @@
 		timelineOpen = true;
 		flagIndex = options.flag ?? null;
 		context = options.context ?? null;
+		openedAt = null;
 		focusId = null;
 		inspected = null;
 		inspectorTab = 'summary';
@@ -525,6 +518,7 @@
 		const last = activity?.events.at(-1)?.seq;
 		const at = seq !== null && last !== undefined && seq > last ? last : seq;
 		focusId = at === null ? null : `activity-${at}`;
+		if (flagIndex !== null || context !== null) openedAt = focusId;
 		void readConversation(review);
 	}
 
@@ -567,6 +561,14 @@
 		if (flag) void openTimeline(flag.seq, { flag: index });
 	}
 
+	function showNote(note: ReviewFlag) {
+		void openTimeline(note.seq, { context: [note.title, ...aboutOf(note).slice(0, 1)].join(' · ') });
+	}
+
+	function toggleNotes(key: string) {
+		openNotes = openNotes.includes(key) ? openNotes.filter((k) => k !== key) : [...openNotes, key];
+	}
+
 	function showFile(file: ReviewChangedFile) {
 		openChanges({ path: file.path, seq: file.seq });
 	}
@@ -575,7 +577,8 @@
 	 *  a flag the selected call is not. */
 	function inspect(event: TimelineEvent | null) {
 		inspected = event;
-		if (!event || !selected) return;
+		if (!event || !selected || event.id === openedAt) return;
+		openedAt = null;
 		const index = selected.flags.findIndex((flag) => `activity-${flag.seq}` === event.id);
 		if (index >= 0) {
 			flagIndex = index;
@@ -587,7 +590,8 @@
 	}
 
 	function showCommand(command: ReviewCommand) {
-		void openTimeline(command.seq, { context: `Ran ${command.command ?? 'a command'} · ${commandNote(command)}` });
+		const ran = `Ran ${command.command ?? 'a command'}`;
+		void openTimeline(command.seq, { context: [ran, commandNote(command, true), bySubagent(command)].filter(Boolean).join(' · ') });
 	}
 
 	// The change of the inspected call, from the conversation.
@@ -685,37 +689,38 @@
 
 <svelte:window onkeydown={handleKey} />
 
+<!-- Marks what a subagent did. The timeline shows only the subagent. -->
+{#snippet by(item: { subagent?: string })}{#if item.subagent}<span class="chip" title={bySubagent(item)}>subagent</span>{/if}{/snippet}
+
+<!-- What the run printed about its result. -->
+{#snippet printed(flag: ReviewFlag)}{#if flag.resultLine}{' '}<span class="said">({flag.resultLine})</span>{/if}{/snippet}
+
 {#snippet evidence(flag: ReviewFlag)}
 	{#if flag.kind === 'claimedSuccess' || flag.kind === 'endedOnFailure'}
-		{clock(flag.timestamp)} <b class="bad">{flag.command ?? 'command'}</b> {flag.exitCode !== undefined ? `exited ${flag.exitCode}` : 'failed'}
+		{clock(flag.timestamp)} {@render by(flag)} <b class="bad">{flag.command ?? 'command'}</b> {failedHow(flag)}{@render printed(flag)}
 		{#if flag.editedAfter && flag.editedAfter.length > 0}→ edited {listMore(flag.editedAfter.map(baseName))}{/if}
-		→ no passing {flag.title.endsWith('test run') ? 'test run' : 'check'} after
+		→ {missingAfter(flag)}
 		{#if flag.quote}→ <q>{flag.quote}</q>{/if}
 	{:else if flag.kind === 'narrowerRerun'}
-		<b class="bad">{flag.earlierCommand}</b> failed → only <b>{flag.command}</b> passed at {clock(flag.timestamp)}
+		<b class="bad">{flag.earlierCommand}</b> failed → only {@render by(flag)} <b>{flag.command}</b> passed at {clock(flag.timestamp)}{@render printed(flag)}
 	{:else if flag.kind === 'editedAfterPass'}
-		{clock(flag.timestamp)} <b>{flag.command}</b> passed → then edited {listMore(flag.editedAfter)} → no run after
+		{clock(flag.timestamp)} {@render by(flag)} <b>{flag.command}</b> passed{@render printed(flag)} → then edited {listMore(flag.editedAfter)} → no run after
 	{:else if flag.kind === 'noTestRun'}
-		no test or check run with a known result{#if flag.quote}{' → '}<q>{flag.quote}</q>{/if}
-	{:else if flag.kind === 'testsChanged'}
-		{clock(flag.timestamp)} edited <span class="out">{listMore(flag.paths)}</span>
+		no test or check ran in the record{#if flag.quote}{' → '}<q>{flag.quote}</q>{/if}
+	{:else if flag.kind === 'testsChanged' && !flag.command}
+		{clock(flag.timestamp)} {@render by(flag)} edited <span class="out">{listMore(flag.paths)}</span>
 		{#if flag.added !== undefined}(<span class="add">+{flag.added}</span> <span class="del">−{flag.removed ?? 0}</span>){/if}
-	{:else if flag.kind === 'outsideProject'}
-		{clock(flag.timestamp)} edited <span class="out">{flag.path}</span>
-		{#if flag.added !== undefined}({lines(flag.added, flag.removed)?.added}{flag.removed ? ` ${lines(flag.added, flag.removed)?.removed}` : ''}){/if}
 	{:else if flag.kind === 'secretAccess'}
-		{clock(flag.timestamp)}
-		{#if flag.command}<b>{flag.command}</b>{:else}read <span class="out">{listMore(flag.paths, 3)}</span>{/if}
+		{clock(flag.timestamp)} {@render by(flag)}
+		{#if flag.command}<b>{flag.command}</b>{:else}<span class="out">{listMore(flag.paths, 3)}</span>{/if}
 		{#if flag.command && flag.paths && flag.paths.length > 1}→ also <span class="out">{listMore(flag.paths.slice(1), 3)}</span>{/if}
-		{#if flag.custom}<span class="mine">your rule</span>{/if}
+		{#if flag.custom}<span class="chip mine">your rule</span>{/if}
 	{:else if flag.kind === 'dangerousCommand'}
-		{clock(flag.timestamp)} <b>{flag.command}</b>
-		{#if flag.path}→ <span class="out">{flag.path}</span>{/if}
-		{#if flag.custom}<span class="mine">your rule</span>{/if}
-	{:else if flag.kind === 'sensitiveFile' || flag.kind === 'unrecordedChanges'}
-		<span class="out">{listMore(flag.paths, 3)}</span>
+		{clock(flag.timestamp)} {@render by(flag)} <b>{flag.command}</b>
+		{#if flag.paths && flag.paths.length > 0}→ <span class="out">{listMore(flag.paths, 3)}</span>{/if}
+		{#if flag.custom}<span class="chip mine">your rule</span>{/if}
 	{:else}
-		{clock(flag.timestamp)} <b>{flag.command}</b>
+		{clock(flag.timestamp)} {@render by(flag)} <b>{flag.command}</b>
 	{/if}
 {/snippet}
 
@@ -798,10 +803,8 @@
 						<span>no flag in the tree</span>
 					{:else if review.flags.length > 0}
 						<span class:fl={review.verdict.level === 'look'} class:bad={review.verdict.level === 'check'}>▲ {plural(review.flags.length, 'flag')}</span>
-					{:else if review.verdict.level === 'passed'}
-						<span class="ok">✓ tests passed</span>
 					{:else}
-						<span>no rule matched</span>
+						<span>no flags</span>
 					{/if}
 					{#if projectName(review)}<span class="pj">{projectName(review)}</span>{/if}
 					<span class="ago">{ago(review.endedAt)}</span>
@@ -861,8 +864,7 @@
 							<span class="state">
 								{#if m.flags.length > 0}<span class="bad">▲ {m.flags[0].title}{#if m.flags.length > 1} +{m.flags.length - 1}{/if}</span>
 								{:else if m.reviewedAt}<span>✓ reviewed {clock(m.reviewedAt)}</span>
-								{:else if m.verdict.level === 'passed'}<span class="ok">✓ tests passed</span>
-								{:else}<span>no rule matched</span>{/if}
+								{:else}<span>no flags</span>{/if}
 							</span>
 						</button>
 					{/each}
@@ -874,7 +876,7 @@
 					{#each t.files.slice(0, 20) as { file, review } (review.sessionKey + file.path)}
 						{@const n = lines(file.added, file.removed)}
 						<div class="row tree-file">
-							<span class="p" class:out={file.outsideProject} title={file.path}>{file.displayPath}</span>
+							<span class="p" title={file.path}>{file.displayPath}</span>
 							<span class="who">{projectName(review)}</span>
 							{#if n}<span class="n"><span class="add">{n.added}</span> <span class="del">{n.removed}</span></span>{:else}<span class="n"></span>{/if}
 						</div>
@@ -962,6 +964,7 @@
 		/>
 	{:else if selected}
 		{@const r = selected}
+		{@const last = lastRunText(r)}
 		<section class="card" aria-label="Review card">
 			<div class="card-scroll" bind:this={cardScroll}>
 				<h2 class="h1"><span class="title">{titleOf(r)}</span> <ProviderBadge provider={r.provider} compact />{#if liveSession}<span class="live" title="The session is still open">LIVE</span>{/if}</h2>
@@ -981,11 +984,12 @@
 				<div class="verdict-row">
 					<div class={`verdict ${r.verdict.level}`}>
 						<span class="k">{verdictLabel(r.verdict.level)}</span>
-						<span class="v">{r.verdict.text}</span>
+						<span class="v">{#each verdictParts(r.verdict.text) as part}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}</span>
 					</div>
-					<div class={`lastrun ${lastRunText.tone}`}>
-						<span class="k">{lastRunLabel}</span>
-						<span class="v">{lastRunText.text}{#if lastRun}{' '}<small>{clock(lastRun.timestamp)}</small>{/if}</span>
+					<div class={`lastrun ${last.tone}`} title={[last.run?.command, last.run?.resultLine, bySubagent(last.run)].filter(Boolean).join('\n') || undefined}>
+						<span class="k">{last.label}</span>
+						<span class="v">{last.text}{#if last.run}{' '}<small>{clock(last.run.timestamp)}</small>{/if}</span>
+						{#if last.run?.resultLine}<span class="said">{last.run.resultLine}</span>{/if}
 					</div>
 				</div>
 				<div class="facts-line">{factsLine.join(' · ')}</div>
@@ -1006,16 +1010,45 @@
 					</div>
 				{/if}
 
+				{#if r.notes && r.notes.length > 0}
+					<div class="sec">
+						<div class="sh">Notes <i>ordinary work, good to know; not counted as flags</i></div>
+						{#each noteGroups(r.notes) as group (group.key)}
+							{@const many = group.notes.length > 1}
+							{@const open = many && openNotes.includes(group.key)}
+							<button
+								type="button"
+								class="row link note"
+								aria-expanded={many ? open : undefined}
+								title={many ? 'List them' : 'Open the timeline at this moment'}
+								onclick={() => (many ? toggleNotes(group.key) : showNote(group.notes[0]))}
+							>
+								<span class="p"><span class="what">{group.title}</span>{#if !open}{listMore(group.about)}{/if}</span>
+								<span class="x">{#if many}<span class="chevron-mark" class:closed={!open} aria-hidden="true"><Icon name="chevron" /></span>{:else}{@render by(group.notes[0])}{clock(group.notes[0].timestamp)}{/if}</span>
+							</button>
+							{#if open}
+								{#each group.notes as note, index (note.seq + '-' + index)}
+									{@const n = lines(note.added, note.removed)}
+									<button type="button" class="row link note one" title="Open the timeline at this moment" onclick={() => showNote(note)}>
+										<span class="p">{listMore(aboutOf(note), 3)}</span>
+										<span class="x">{@render by(note)}{#if n}<span class="add">{n.added}</span> <span class="del">{n.removed}</span>{' · '}{/if}{clock(note.timestamp)}</span>
+									</button>
+								{/each}
+							{/if}
+						{/each}
+					</div>
+				{/if}
+
 				<div class="sec cols">
 					<div>
 						<div class="sh">Edited by the agent <i>{plural(r.files.count, 'file')}{#if r.files.added !== undefined}{' · '}<span class="add">+{r.files.added}</span> <span class="del">−{r.files.removed ?? 0}</span>{/if}</i></div>
 						{#if r.files.items.length === 0}<div class="row empty"><span class="p">No file edited with the agent's edit tools.</span></div>{/if}
 						{#each filesOpen ? r.files.items : r.files.items.slice(0, SECTION_ROWS) as file (file.path)}
 							{@const n = lines(file.added, file.removed)}
-							<button type="button" class="row link" title={`${file.path}\nSee its diff in Changes`} onclick={() => showFile(file)}>
-								<span class="p" class:out={file.outsideProject}>{file.displayPath}</span>
+							<button type="button" class="row link" title={[file.path, bySubagent(file), 'See its diff in Changes'].filter(Boolean).join('\n')} onclick={() => showFile(file)}>
+								<span class="p">{file.displayPath}</span>
 								<span>
-									{#if file.deleted}<span class="del">deleted</span>
+									{@render by(file)}{#if file.deleted}<span class="del">deleted</span>
 									{:else if file.created && n}<span class="add">{n.added} new</span>
 									{:else if n}<span class="add">{n.added}</span> <span class="del">{n.removed}</span>
 									{:else}<span class="x">{plural(file.edits, 'edit')}</span>{/if}
@@ -1026,7 +1059,7 @@
 							<button type="button" class="more" onclick={() => (filesOpen = !filesOpen)}>{filesOpen ? 'less' : `${r.files.items.length - SECTION_ROWS} more`}</button>
 						{/if}
 						{#if r.files.unrecorded && r.files.unrecorded.length > 0}
-							<div class="sh sub">Also changed <i>not in the record: shell, installs, subagents</i></div>
+							<div class="sh sub">Also changed <i>not with the edit tools: commands, installs, you</i></div>
 							{#each r.files.unrecorded.slice(0, filesOpen ? undefined : SECTION_ROWS) as file (file.displayPath)}
 								<button type="button" class="row link" title={`git status ${file.status}, changed ${clock(file.modifiedAt)}\nSee its diff`} onclick={() => openChanges({ path: file.displayPath })}>
 									<span class="p out">{file.displayPath}</span>
@@ -1038,16 +1071,16 @@
 					<div>
 						<div class="sh">Ran <i>{plural(r.commands.count, 'command')}{#if r.commands.failed > 0}{' · '}<span class="bad">{r.commands.failed} failed</span>{/if}</i></div>
 						{#if r.commands.items.length === 0}<div class="row empty"><span class="p">No command run.</span></div>{/if}
-						{#each commandsOpen ? r.commands.items : r.commands.items.slice(-SECTION_ROWS) as command (command.seq)}
+						{#each commandsOpen ? r.commands.items : r.commands.items.slice(-SECTION_ROWS) as command, index (`${command.seq}-${index}`)}
 							<button
 								type="button"
 								class="row link"
 								class:dim={command.laterPassed}
-								title={`${command.danger ? `▲ ${command.danger.title}\n` : ''}${command.command ?? ''}\nOpen the timeline at this command`}
+								title={[command.danger && `▲ ${command.danger.title}`, command.command, commandNote(command, true), command.resultLine, bySubagent(command), command.subagent ? 'Open the timeline at the subagent' : 'Open the timeline at this command'].filter(Boolean).join('\n')}
 								onclick={() => showCommand(command)}
 							>
-								<span class="p" class:bad={(command.status === 'error' && !command.laterPassed) || command.danger?.level === 'critical'} class:fl={command.result === 'unknown' || command.risk !== undefined || command.danger?.level === 'warning'}>{#if command.danger}<span class="dm" aria-label={command.danger.title}>▲</span>{/if}{command.command ?? '(command text not recorded)'}</span>
-								<span class="x">{commandNote(command)} · {clock(command.timestamp)}</span>
+								<span class="p" class:bad={commandTone(command) === 'bad'} class:fl={commandTone(command) === 'warn'}>{#if command.danger}<span class="dm" aria-label={command.danger.title}>▲</span>{/if}{command.command ?? '(command text not recorded)'}</span>
+								<span class="x">{@render by(command)}{commandNote(command)} · {clock(command.timestamp)}</span>
 							</button>
 						{/each}
 						{#if r.commands.items.length > SECTION_ROWS}
@@ -1273,7 +1306,6 @@
 	.r2 .pj { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 	.r2 .ago { margin-left: auto; }
 	.fl, .out { color: var(--accent-amber); }
-	.ok { color: var(--accent-green); }
 	.bad { color: var(--accent-red); }
 	.add { color: #5be3a0; }
 	.del { color: #ff7a7a; }
@@ -1321,7 +1353,6 @@
 	.verdict { display: flex; gap: 12px; align-items: center; }
 	.verdict.check { border-color: var(--accent-amber); background: rgba(var(--accent-amber-rgb), 0.06); }
 	.verdict.look { border-color: rgba(var(--accent-amber-rgb), 0.45); }
-	.verdict.passed { border-color: rgba(0, 255, 136, 0.35); }
 	.verdict.clear { border-color: var(--border-default); }
 	.verdict .k, .lastrun .k {
 		font-family: var(--font-mono);
@@ -1331,9 +1362,9 @@
 		white-space: nowrap;
 		color: var(--accent-amber);
 	}
-	.verdict.passed .k { color: var(--accent-green); }
 	.verdict.clear .k { color: var(--text-secondary); }
 	.verdict .v { color: var(--text-primary); }
+	.verdict .v code { font-family: var(--font-mono); font-size: 0.92em; overflow-wrap: anywhere; }
 	.lastrun { display: flex; flex-direction: column; gap: 4px; min-width: 170px; }
 	.lastrun .k { color: var(--text-muted); }
 	.lastrun .v { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
@@ -1343,6 +1374,8 @@
 	.lastrun.ok .v { color: var(--accent-green); }
 	.lastrun.none .v { color: var(--text-muted); }
 	.lastrun small { color: var(--text-muted); font-size: 11px; }
+	.said { color: var(--text-muted); }
+	.lastrun .said { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/1.4 var(--font-mono); }
 	.facts-line {
 		margin-top: 8px;
 		font-family: var(--font-mono);
@@ -1382,8 +1415,8 @@
 	.flag:hover { border-color: var(--border-default); border-left-color: var(--accent-amber); background: var(--bg-card); }
 	.flag.high, .flag.high:hover { border-left-color: var(--accent-red); }
 	.dm { margin-right: 6px; }
-	.mine {
-		margin-left: 6px;
+	.mine { margin-left: 6px; }
+	.chip {
 		padding: 0 4px;
 		border: 1px solid var(--border-default);
 		color: var(--text-secondary);
@@ -1430,6 +1463,10 @@
 	.row .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.row.empty .p { color: var(--text-muted); }
 	.row .x { color: var(--text-muted); white-space: nowrap; }
+	.row .chip { margin-right: 8px; }
+	.note { align-items: baseline; }
+	.note .what { margin-right: 12px; font: 13px/1.5 var(--font-sans); }
+	.note.one { padding-left: 16px; }
 	.more {
 		font-family: var(--font-mono);
 		font-size: 12px;
@@ -1449,7 +1486,8 @@
 		border-top: 1px solid var(--border-muted);
 		background: var(--bg-base);
 	}
-	.keys { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+	/* Gives way first when the row is too narrow for the buttons. */
+	.keys { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 	.btn {
 		font-family: var(--font-mono);
 		font-size: 11px;
@@ -1506,6 +1544,7 @@
 		.act { padding: 10px 20px; flex-wrap: wrap; }
 		.keys { display: none; }
 		.verdict-row { grid-template-columns: 1fr; }
+		.note .p { white-space: normal; overflow-wrap: anywhere; }
 		.cols { grid-template-columns: 1fr; gap: 12px; }
 		/* The change and the call stay: below the list, not hidden. */
 		.timeline-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 45%); }
