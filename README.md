@@ -12,7 +12,7 @@
 
 **c9watch** (short for **c**laude cod**e** watch, like k8s for Kubernetes) is a free, open-source Mac app for monitoring multiple Claude Code sessions at once, along with Codex, Cursor Agent, OpenCode, Pi, GitHub Copilot CLI and Grok Build CLI. It gives you a real-time view of every session running on your machine: a **desktop dashboard** and a **menu bar popover** for you, and a **JSON CLI** for your agents (macOS and Linux) — all watching the same sessions at the same time.
 
-You see which agent needs permission, which one is working, and which one is idle. When an agent says it is done, the review card shows what it changed and whether its tests passed. Your agents can do the same — query session status, search past work, and check each other — all through the same tool.
+You see which agent needs permission, which one is working, and which one is idle. When an agent says it is done, the review card shows what it changed and how its last test run ended. Your agents can do the same — query session status, search past work, and check each other — all through the same tool.
 
 Claude Code and Codex get everything. Cursor Agent, Pi and OpenCode are read-only. GitHub Copilot CLI, Grok Build CLI, oh-my-pi and Antigravity CLI are read-only previews. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
 
@@ -95,7 +95,7 @@ Sessions that wait for you come first, with the command, file or question they a
 
 ### Review -- check a session before you trust it
 
-A card for each recent Claude Code and Codex session: whether the last test run passed, what the agent changed, and what deserves a look. The flags are rules over the session's records; no model is asked.
+A card for each recent Claude Code and Codex session: how the last test run ended, what the agent and its subagents changed, and what deserves a look. The flags are rules over the session's records; no model is asked. The card states facts, such as "The last test run passed after the last code edit". It never says that the work is right.
 
 ![Review tab: the agent said the work was done, but the last test run failed](docs/screenshots/review-tab.png)
 
@@ -243,7 +243,7 @@ See [SKILLS.md](SKILLS.md) for more install options.
 
 **Check the work**
 
-- **Review card** -- For each recent Claude Code and Codex session: the last test run, the files changed, the commands run, and flags such as success claimed after a failing test, a test that was skipped, or files edited after the last passing run. No flag is not a pass: the card says "passed" only when the last test run passed after the last edit. You can [edit the lists](docs/cli.md#review--check-a-session-before-you-trust-it) of sensitive paths and dangerous commands
+- **Review card** -- For each recent Claude Code and Codex session: the last test run, the files changed, the commands run, and flags such as success claimed after a failing test, a test that was skipped, or files edited after the last passing run. Ordinary work worth knowing, such as an edit outside the project, is a note, not a flag. No flag is not a pass: the card then says only what the record shows of the last test run. You can [edit the lists](docs/cli.md#review--check-a-session-before-you-trust-it) of sensitive paths and dangerous commands
 - **Changes** -- The git diff of a whole session or of each edit, with your editor and diff tool one click away
 - **Timeline and activity** -- Every prompt, edit, command, subagent and wait in time order, with durations, failures and cost (Claude Code and Codex)
 

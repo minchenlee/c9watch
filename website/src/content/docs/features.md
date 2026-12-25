@@ -9,7 +9,7 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch shows every coding-agent session on your machine: which one works, which one waits for you and for what. When a session says it is done, a review card shows what it changed and whether its tests passed. Past sessions are searchable, with what they cost. A desktop app is for you, a JSON CLI is for your agents, and both read the same sessions. No plugin and no setup.
+c9watch shows every coding-agent session on your machine: which one works, which one waits for you and for what. When a session says it is done, a review card shows what it changed and how its last test run ended. Past sessions are searchable, with what they cost. A desktop app is for you, a JSON CLI is for your agents, and both read the same sessions. No plugin and no setup.
 :::
 
 Claude Code and Codex get every feature on this page unless it says otherwise. The [Compatibility](/compatibility/) page lists what works for each of the other agents. The data in the pictures is made up.
@@ -61,12 +61,15 @@ The **Timeline** beside it lists every prompt, edit, command, subagent and wait 
 
 An agent can say "all tests pass" after a run that failed. The Review tab has a card for each recent Claude Code and Codex session:
 
-- the last test run and its result
+- how the last test run ended, read from its exit status and its output, so `npm test | tail` counts too
 - the files the agent edited, with line counts, and files that changed without a record of it
 - the commands it ran
-- flags, for example success claimed after a failing test run, a test that was skipped or deleted, files edited after the last passing run, or a command that can throw work away
+- flags, for example success claimed after a failing test run, a test that was skipped, files edited after the last passing run, a secret that was touched, or a force push to `main`
+- notes: ordinary work that is good to know, such as an edit outside the project or a force push to another branch
 
-The flags are rules over the session's own records; no model is asked. Click one to open the timeline at that moment. No flag is not a pass: the card says "passed" only when the last test run passed after the last edit. You can edit the lists of sensitive paths and dangerous commands in Settings → Review.
+What subagents ran and edited counts too, and is marked as theirs.
+
+The flags are rules over the session's own records; no model is asked. Click one to open the timeline at that moment. No flag is not a pass, and the card never says that the work is right. It says what the record shows, for example "The last test run passed after the last code edit", or what is still open. You can edit the lists of sensitive paths and dangerous commands in Settings → Review.
 
 ![Review tab: the agent said the work was done, but the last test run failed](/screenshots/review-tab.webp)
 

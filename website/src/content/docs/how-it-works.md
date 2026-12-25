@@ -56,7 +56,7 @@ Each agent keeps its sessions in a different place, so c9watch has one reader fo
 | Agent | `provider` | Where c9watch reads sessions | How it knows a session is live |
 |---|---|---|---|
 | Claude Code | `claudeCode` | `claude agents --json`, `~/.claude/sessions/`, and the transcripts in `~/.claude/projects/` | Claude Code's own registry, checked against the running process. Older Claude Code versions without `claude agents --json` are found by a process scan. |
-| Codex (app and CLI) | `codex` | Rollout files in `~/.codex/sessions/` | For terminal sessions, a Codex process holds the rollout open, or the rollout was written in the last 10 seconds; otherwise how recently it was written. |
+| Codex (app and CLI) | `codex` | Rollout files in `~/.codex/sessions/`, plain or compressed by Codex (`.jsonl.zst`) | For terminal sessions, a Codex process holds the rollout open, or the rollout was written in the last 10 seconds; otherwise how recently it was written. |
 | Cursor Agent | `cursor` | Transcripts in `~/.cursor/projects/*/agent-transcripts/`; `state.vscdb` (read-only) for the title, folder and model | For the Agent CLI, a process holds its chat store open, or the transcript was written in the last 10 seconds; otherwise how recently the transcript was written. |
 | Pi | `pi` | Transcripts in `~/.pi/agent/sessions/` | How recently the transcript was written, limited by the number of `pi` processes running in the same folder. |
 | OpenCode | `opencode` | OpenCode's own database, `~/.local/share/opencode/opencode.db`, read-only. An OpenCode 1 server you connect (Settings → Integration, or `C9WATCH_OPENCODE_URL`) is read instead. | An `opencode` process runs, and the session has a turn in flight or was written in the last 30 minutes. |
@@ -131,7 +131,7 @@ Agents delete old transcripts, so the app also fills a [local index](https://git
 
 ## Review cards
 
-For Claude Code and Codex, c9watch reads what a session did from its records: prompts, file edits, commands, subagents and waits, in time order. The review card applies fixed rules to that list, for example "the last test run failed and the agent's last message says the tests pass". No model is asked, and nothing is sent anywhere. The Changes view compares the session's files with the commit that was checked out when the session started, using your local git. The rules are listed in [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md#review--check-a-session-before-you-trust-it).
+For Claude Code and Codex, c9watch reads what a session did from its records: prompts, file edits, commands, subagents and waits, in time order. The review card applies fixed rules to that list, for example "the last test run failed and the agent's last message says the tests pass". A test result comes from the exit status and from the summary the test tool printed. When neither says it, the result stays unknown. No model is asked, and nothing is sent anywhere. The Changes view compares the session's files with the commit that was checked out when the session started, using your local git. The rules are listed in [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md#review--check-a-session-before-you-trust-it).
 
 ## Cost tracking
 
