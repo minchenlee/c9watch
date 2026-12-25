@@ -6,8 +6,9 @@
 //!
 //! - It ran on the work as it is at the end. A run in another checkout (`cd
 //!   ../base && npm test`), or while the changes were put away (`git stash`),
-//!   tells how the tests do without them. The work can come to another
-//!   checkout ([`arrivals`]).
+//!   tells how the tests do without them. The session can have worked in a
+//!   worktree, or only tried something there ([`copies`]), and the work can
+//!   come from one checkout to another ([`arrivals`]).
 //! - No other run failed, whatever it ran on, unless a later one ran the same
 //!   tests in the same way ([`Scope::rerun_of`]), no fewer of them, and
 //!   passed.
@@ -22,11 +23,10 @@
 //! - The tests that failed are still there ([`lost_tests`]).
 //!
 //! Else it says which of these is open ([`Tested::Not`]). That is no flag: a
-//! flag is for what the record shows, and
-//! not raised when something else can have run the tests again ([`again`]).
-//! So a run that failed while the code was broken on purpose is no flag when
-//! its tests passed before that, and once the code is put back, that they
-//! passed is no pass ([`undone`]).
+//! flag is for what the record shows, and not raised when something else can
+//! have run the tests again ([`again`]). So a run that failed while the code
+//! was broken on purpose is no flag when its tests passed before that, and once
+//! the code is put back, that they passed is no pass ([`undone`]).
 
 use super::activity::{ActivityDetail, ActivityEvent, ActivityStatus, Before};
 use super::command_files::is_example;
@@ -35,17 +35,18 @@ use super::review::{
     absolute_path, is_inside, is_same, is_test_path, needs_no_test, CheckKind, RunResult, Tested,
 };
 use super::review_places::{Manifest, Place, Places};
+use super::review_programs::gets_ready;
 use super::review_runners::{commands_in, name_parts};
 use super::review_runs::{is_end_open, EachRun, RunOutcome, Went};
 use super::review_scope::{language_about, language_of, Old, Part, Relation, Scope};
 use super::review_shown::{is_from_code, ShownChanges};
 use super::review_subagents::Record;
 use super::shell::{RedirectKind, Segment};
-use super::shell_edits::{acts, new_branch, on_one_line, Act, Does, From};
+use super::shell_edits::{acts, new_branch, on_one_line, Act, Does, From, MeantFor};
 use super::skipped_tests::EditedLines;
 use super::test_choice::Chooses;
 use again::UnseenRun;
-use arrivals::{is_made_by_claude, Branches, Brought, Kept, Origin, Way};
+use arrivals::{is_made_by_claude, Branches, Brought, ByCheckout, Kept, Origin, Way};
 use builds::{builds, built, can_miss, image, Build, Later};
 use copies::Copied;
 use lost_tests::{holds_tests, KnownTests, Named, Removed, TestChange};
@@ -54,7 +55,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use suites::{suites, Suite};
 use undone::{
-    has_run, has_worked, is_forced, is_refused, is_skipped, is_sure, CanUndo, Doubt, Versions,
+    has_run, has_worked, is_forced, is_refused, is_skipped, is_sure, CanUndo, Doubt, PutBack,
+    Versions,
 };
 
 #[path = "review_again.rs"]
@@ -119,15 +121,23 @@ pub(super) struct Work {
     runs: Vec<Ran>,
     /// How each of them stands at the end, when it did not pass.
     standings: Vec<Option<Stands>>,
+    moves: Moves,
     changes: Vec<Change>,
     /// Those that were changed back, also when they were done again then: see
     /// [`undone`].
     turned: Vec<Change>,
+    /// Those among them in a checkout with nothing else of the work, and no
+    /// test passed there since.
+    turned_elsewhere: Vec<Change>,
+    /// An edit tool changed code there, whatever ran since.
+    has_edits_elsewhere: bool,
+    /// See [`Reader::dropped`].
+    dropped: HashMap<PathBuf, When>,
     /// The changes were put away and not brought back.
     put_away: Vec<PutAway>,
     /// The last command whose tests ran on something else: see the head of
     /// this module.
-    pub tests_elsewhere: Option<usize>,
+    pub tests_elsewhere: Option<(usize, RunResult)>,
     pub shown: ShownChanges,
     /// The commands of which a run is left out for that.
     in_part: HashSet<usize>,
@@ -138,6 +148,8 @@ pub(super) struct Work {
     failed_elsewhere: Option<(When, usize)>,
     /// The runs in such checkouts.
     left_out: Vec<LeftOut>,
+    /// When something ran last in each checkout, whatever it ran on.
+    last_in: HashMap<PathBuf, At>,
     /// What else can have run tests, in the order of the record.
     unseen: Vec<UnseenRun>,
     /// What can have put files back, besides the changes that say so.
@@ -245,15 +257,22 @@ struct Ran {
     /// It ran on a copy of the work in which something else was tried: see
     /// [`copies`].
     is_on_other: bool,
-    /// It ran on a copy of this checkout, which had the same code.
-    copy_of: Option<PathBuf>,
+    /// It ran on a copy of these checkouts, which had the same code.
+    copy_of: Vec<PathBuf>,
+    /// That is code of the work: it came from there, or was committed before.
+    is_on_same: bool,
     /// It is known that the code was changed back after it: see [`undone`].
     is_on_undone: bool,
+    /// It failed without something that came after it from another checkout,
+    /// where the same tests had passed with that: see [`undone`].
+    is_on_older: bool,
     /// Tests that were there then are among what was changed back, or, with
     /// `false`, can be.
     lost_tests: Option<bool>,
     /// When what it ran on came to other checkouts ([`arrivals`]).
     came: Vec<(At, PathBuf)>,
+    /// When some of it did, and not all.
+    came_in_part: Vec<(At, PathBuf)>,
     /// It ran in a checkout that a subagent had for itself. No flag comes from
     /// it.
     is_apart: bool,
@@ -302,6 +321,7 @@ impl Ran {
             && self.run.summaries.counts == other.run.summaries.counts
             && self.lost_tests == other.lost_tests
             && self.came == other.came
+            && self.came_in_part == other.came_in_part
     }
 
     /// Whether it can have been about code in the language of the file at
@@ -333,6 +353,14 @@ impl Ran {
 
     fn has_tested(&self) -> bool {
         self.is_test() && self.has_run()
+    }
+
+    /// The checkouts whose code it ran on, as far as is known: its own, or
+    /// those that this is a copy of.
+    fn code_of(&self) -> impl Iterator<Item = &PathBuf> {
+        let place = self.place.iter().map(|place| &place.checkout);
+        let own = place.filter(|_| self.copy_of.is_empty());
+        self.copy_of.iter().chain(own)
     }
 }
 
@@ -380,6 +408,9 @@ struct Change {
     came: Vec<(At, PathBuf)>,
     /// It is what came of a change in another checkout.
     origin: Option<Origin>,
+    /// It only got the checkout ready, and left the code as it was: `npm
+    /// install`.
+    sets_up: bool,
 }
 
 /// Changes that were put away and not brought back.
@@ -542,7 +573,7 @@ impl Work {
             })
             .collect();
         let made = acts.iter().flatten().filter_map(|act| match act.does {
-            Does::NewCheckout => act.folder.clone(),
+            Does::NewCheckout { .. } => act.folder.clone(),
             _ => None,
         });
         let of_subagents = record.checkouts.iter();
@@ -563,9 +594,14 @@ impl Work {
             runs: Vec::new(),
             changes: Vec::new(),
             uncommitted: HashSet::new(),
+            by_checkout: ByCheckout::default(),
             arrived: HashSet::new(),
             committed: HashSet::new(),
+            delivered: HashSet::new(),
+            pushed: HashSet::new(),
             dropped: HashMap::new(),
+            clones: HashSet::new(),
+            meant_for: HashMap::new(),
             seen: HashSet::new(),
             made: HashSet::new(),
             away: HashMap::new(),
@@ -574,6 +610,7 @@ impl Work {
             copied: Vec::new(),
             undoing: Vec::new(),
             doubts: Vec::new(),
+            put_back: HashMap::new(),
             turned: Vec::new(),
             unseen: Vec::new(),
             with_tests: HashSet::new(),
@@ -631,10 +668,17 @@ impl Work {
         changes.any(is_own)
     }
 
+    /// Whether the file at `path`, last edited at the place `seq` of the
+    /// record, went with its worktree or clone: `git worktree remove ../try`.
+    pub fn is_dropped(&self, path: &Path, seq: u32) -> bool {
+        let mut around = path.ancestors().filter(|_| !self.dropped.is_empty());
+        around.any(|folder| self.dropped.get(folder).is_some_and(|at| at.seq >= seq))
+    }
+
     /// Whether an edit tool changed code of the work.
     pub fn has_edits(&self) -> bool {
         let mut changes = self.changes.iter().chain(&self.turned);
-        changes.any(|change| change.by_tool && !change.is_minor)
+        self.has_edits_elsewhere || changes.any(Change::is_edit)
     }
 
     /// The last command that can have changed code of the work. `before`: of
@@ -859,6 +903,9 @@ impl Work {
             (true, true) => {
                 format!("{other} failed (`{failed}`) on code that was changed back since")
             }
+            (true, false) if run.is_on_older => {
+                format!("{other} failed (`{failed}`) on code that was changed since")
+            }
             // Some of the changes were put away.
             (true, false) => {
                 format!(
@@ -895,8 +942,10 @@ impl Work {
             return Some(why);
         }
         let last_when = self.runs[last.last].when;
+        // A check that came after the tests says nothing about them.
         let elsewhere = self.failed_elsewhere;
-        let elsewhere = elsewhere.filter(|(when, _)| when.follows(last_when) != Some(false));
+        let elsewhere =
+            elsewhere.filter(|(when, _)| !last.for_tests || when.follows(last_when) != Some(false));
         if let Some((when, command)) = elsewhere {
             let (other, failed) = (self.other(when, true, last), shown(command));
             return Some(format!("{other} failed in another folder (`{failed}`)"));
@@ -920,25 +969,53 @@ impl Work {
     /// the end of a sentence.
     fn what_ran_since(&self, at: usize) -> String {
         let run = &self.runs[at];
-        let on = match run.is_on_undone {
-            true => " on code that was changed back since",
-            false => "",
+        let on = match (run.is_on_undone, run.is_on_older) {
+            (true, _) => " on code that was changed back since",
+            (false, true) => " on code that was changed since",
+            (false, false) => "",
         };
-        let is_other_way = |next: usize| {
-            let other = &self.runs[next];
-            let can_be = || self.relation(at, &run.scope, next) >= Relation::Maybe;
+        let is_other_way = |next: &usize| {
+            let other = &self.runs[*next];
+            let can_be = || self.relation(at, &run.scope, *next) >= Relation::Maybe;
             other.has_passed() && other.is_on_work() && can_be()
         };
+        let other_ways = || (at + 1..self.runs.len()).filter(is_other_way);
+        let is_there = |next: usize| {
+            let both = run.place.as_ref().zip(self.runs[next].place.as_ref());
+            both.is_none_or(|(own, place)| own.checkout == place.checkout)
+        };
+        // Also on other code: something was tried there.
+        let has_run_there = || {
+            let last = run.place.as_ref();
+            let last = last.and_then(|place| self.last_in.get(&place.checkout));
+            last.is_some_and(|last| *last > run.when.order())
+        };
+        // The same again there, on other code than what is there now, or on
+        // code of which that is not known.
+        let on_other = || {
+            let later = self.runs.iter().enumerate().skip(at + 1);
+            later.filter_map(|(next, other)| {
+                let is_same = other.scope.rerun_of(&run.scope) == Relation::Covers;
+                let is_one = is_there(next) && is_same && other.result.is_some();
+                (is_one && !other.is_on_work()).then_some(other.is_on_undone)
+            })
+        };
+        let on_work = self.on_the_work(run.when, run.is_test());
         let what = match self.standings[at] {
             Some(Stands::Fewer) => match run.lost_tests {
                 Some(true) => "tests that it ran were taken out since",
                 Some(false) => "tests that it ran may have been taken out since",
                 None => "fewer tests ran when it was run again",
             },
-            Some(Stands::Unclear) if (at + 1..self.runs.len()).any(is_other_way) => {
-                "it was not run again in the same way"
+            Some(Stands::Unclear) if other_ways().any(is_there) => match on_other().min() {
+                Some(true) => "it did not run again on the code as it is now",
+                Some(false) => &format!("no later run{on_work} shows that it passes now"),
+                None => &format!("it was not run again in the same way{on_work}"),
+            },
+            Some(Stands::Unclear) if !has_run_there() && other_ways().next().is_some() => {
+                "it was not run again in the same folder"
             }
-            _ => "no later run shows that it passes now",
+            _ => &format!("no later run{on_work} shows that it passes now"),
         };
         format!("{on}, and {what}")
     }
@@ -967,7 +1044,9 @@ impl Work {
             path.is_none_or(|path| seen.insert(path))
         });
         let made = made.map(|change| (change, change.when, false));
-        let turned = self.turned.iter().rev();
+        let elsewhere = self.turned_elsewhere.iter();
+        let elsewhere = elsewhere.filter(|change| change.turned().is_after(last.when));
+        let turned = self.turned.iter().chain(elsewhere).rev();
         let turned = turned.map(|change| (change, change.turned(), true));
         let open = made.chain(turned);
         let index = Index::of(self);
@@ -1170,6 +1249,7 @@ impl Work {
 
     /// Fills in [`Self::standings`].
     fn compare(mut self) -> Self {
+        self.moves = Moves::of(self.changes.iter().chain(&self.turned));
         self.standings = vec![None; self.runs.len()];
         for at in (0..self.runs.len()).rev() {
             let run = &self.runs[at];
@@ -1249,47 +1329,86 @@ impl Work {
     /// What the run `next` says about the tests `scope` of the run `at`.
     fn relation(&self, at: usize, scope: &Scope, next: usize) -> Relation {
         let (run, other) = (&self.runs[at], &self.runs[next]);
-        match (&run.place, &other.place) {
-            // The same tests in another checkout can run on other code.
-            (Some(own), Some(place)) if own.checkout != place.checkout => {
-                let before =
-                    |(at, to): &(At, PathBuf)| *to == place.checkout && *at < other.when.order();
-                let is_there = run.came.iter().any(before);
-                if !is_there && (run.is_apart || other.is_apart) {
-                    return Relation::Other;
-                }
-                let has_come = is_there || run.is_after_arrival || other.is_after_arrival;
-                let relation = match has_come {
-                    true => other
-                        .scope
-                        .moved(&place.checkout, &own.checkout)
-                        .rerun_of(scope),
-                    false => other.scope.rerun_of(scope),
-                };
-                match is_there {
-                    true => relation,
-                    false => relation.min(Relation::Maybe),
-                }
+        let both = run.place.as_ref().zip(other.place.as_ref());
+        let both = both.map(|(own, place)| (&own.checkout, &place.checkout));
+        let Some((own, there)) = both.filter(|(own, there)| own != there) else {
+            return other.scope.rerun_of(scope);
+        };
+        // The same tests in another checkout can run on other code.
+        let has_come = self.has_come(run, own, other, there);
+        if has_come != Some(true) && (run.is_apart || other.is_apart) {
+            return Relation::Other;
+        }
+        let moves = &self.moves;
+        if has_come == Some(false) {
+            // `make test` in another checkout is about the code that is there,
+            // and so it is in one around this with the old code.
+            let is_around = || other.code_of().any(|around| is_inside(own, around));
+            let has_changed = || Moves::has(&moves.changed, own, run.when, None);
+            return match is_around() && has_changed() {
+                true => other.scope.rerun_of(scope).min(Relation::Maybe),
+                false => Relation::Other,
+            };
+        }
+        let is_known = match has_come {
+            // The project still has what failed when the work went on in a
+            // worktree of it, and did not come back.
+            Some(_) => own != self.places.here() || Moves::has(&moves.arrived, own, run.when, None),
+            // It failed in a copy, on the code that the work had, which was
+            // changed there since.
+            None => {
+                let until = Some(other.when);
+                run.copy_of.contains(there) && Moves::has(&moves.changed, there, run.when, until)
             }
-            _ => other.scope.rerun_of(scope),
+        };
+        let relation = other.scope.moved(there, own).rerun_of(scope);
+        match is_known {
+            true => relation,
+            false => relation.min(Relation::Maybe),
         }
     }
 
-    /// Whether the session changed something between the runs `first` and
-    /// `second` that is still there.
-    fn has_changed_between(&self, first: &Ran, second: &Ran) -> bool {
+    /// Whether what `run` ran on, in the checkout `own`, was in the checkout
+    /// `there` when `other` ran. `None`: it can have been, or some of it was.
+    fn has_come(&self, run: &Ran, own: &PathBuf, other: &Ran, there: &PathBuf) -> Option<bool> {
+        // A copy is about the checkout that its code comes from.
+        let is_of_another = !other.copy_of.is_empty() && !other.copy_of.contains(own);
+        let is_it = |to: &PathBuf| to == there || (is_of_another && other.copy_of.contains(to));
+        // `None`: it did not come at all.
+        let was_there = |came: &[(At, PathBuf)]| {
+            let came = came.iter().filter(|(_, to)| is_it(to));
+            came.map(|(at, _)| *at < other.when.order()).max()
+        };
+        let (all, part) = (was_there(&run.came), was_there(&run.came_in_part));
+        let has_pulled =
+            |to: &PathBuf| Moves::has(&self.moves.pulled, to, run.when, Some(other.when));
+        if all == Some(true) {
+            Some(true)
+        } else if part == Some(true) || other.code_of().any(has_pulled) {
+            None
+        } else if all.or(part).is_some() {
+            Some(false)
+        } else {
+            let can_have = run.is_after_arrival || (other.is_after_arrival && !is_of_another);
+            (!can_have).then_some(false)
+        }
+    }
+
+    /// Whether the session changed something between the runs `first`, or
+    /// without that the start, and `second` that is still there.
+    fn has_changed_between(&self, first: Option<&Ran>, second: &Ran) -> bool {
         let before = |run: &Ran| {
             let order = run.when.order();
             self.changes
                 .partition_point(|change| change.when.order() < order)
         };
-        let (from, to) = (before(first), before(second));
+        let (from, to) = (first.map_or(0, before), before(second));
         let mut between = self.changes[from..to.max(from)].iter();
-        let place = second.place.as_ref().map(|place| &place.checkout);
-        let checkout = second.copy_of.as_ref().or(place);
         between.any(|change| {
             let own = change.place.as_ref().map(|place| &place.checkout);
-            let is_there = own.zip(checkout).is_none_or(|(own, at)| is_same(own, at));
+            let is_there = own.is_none_or(|own| {
+                second.place.is_none() || second.code_of().any(|code| is_same(own, code))
+            });
             is_there && matches!(change.kind, Kind::Own | Kind::Merged { .. })
         })
     }
@@ -1303,10 +1422,72 @@ impl Change {
         own.is_none_or(|own| is_same(&own.checkout, &place.checkout))
     }
 
+    /// Whether an edit tool made it.
+    fn is_edit(&self) -> bool {
+        self.by_tool && !self.is_minor
+    }
+
     /// Whether the agent changed a file of code.
     fn is_of_code(&self) -> bool {
         let path = self.path.as_deref();
         self.kind == Kind::Own && path.is_some_and(|path| language_of(path).is_some())
+    }
+}
+
+/// What is asked of the checkouts for each two runs in different ones.
+#[derive(Default)]
+struct Moves {
+    /// When something changed in each, or was changed back, in the order of the
+    /// record.
+    changed: HashMap<PathBuf, Vec<At>>,
+    /// When something came to it.
+    arrived: HashMap<PathBuf, Vec<At>>,
+    /// When git can have brought work to it, and it is not known what: `git
+    /// pull`.
+    pulled: HashMap<PathBuf, Vec<At>>,
+}
+
+impl Moves {
+    fn of<'a>(changes: impl Iterator<Item = &'a Change>) -> Self {
+        let mut moves = Self::default();
+        for change in changes {
+            let Some(place) = &change.place else {
+                continue;
+            };
+            let note = |of: &mut HashMap<PathBuf, Vec<At>>, when: When| {
+                let all = of.entry(place.checkout.clone()).or_default();
+                all.push(when.order());
+            };
+            change
+                .turns()
+                .for_each(|when| note(&mut moves.changed, when));
+            let is_pull = change.kind == Kind::FromGit && change.path.is_none();
+            let is_pull = is_pull && !change.sets_up;
+            if is_pull || matches!(change.kind, Kind::Merged { .. }) {
+                note(&mut moves.arrived, change.when);
+            }
+            if is_pull {
+                note(&mut moves.pulled, change.when);
+            }
+        }
+        let all = [&mut moves.changed, &mut moves.arrived, &mut moves.pulled];
+        for each in all.into_iter().flat_map(HashMap::values_mut) {
+            each.sort_unstable();
+        }
+        moves
+    }
+
+    /// Whether one of these is about `checkout`, after `since` and before
+    /// `until`, if that is given.
+    fn has(
+        of: &HashMap<PathBuf, Vec<At>>,
+        checkout: &Path,
+        since: When,
+        until: Option<When>,
+    ) -> bool {
+        let all = of.get(checkout).map_or(&[][..], Vec::as_slice);
+        let first = all.get(all.partition_point(|at| *at <= since.order()));
+        first.is_some_and(|at| until.is_none_or(|until| *at < until.order()))
     }
 }
 
@@ -1406,15 +1587,23 @@ struct Reader<'a> {
     branches: Branches,
     runs: Vec<Ran>,
     changes: Vec<Change>,
+    by_checkout: ByCheckout,
     /// The checkouts with a change since their last commit.
     uncommitted: HashSet<PathBuf>,
     /// Those that changes came to from another one.
     arrived: HashSet<PathBuf>,
     /// Those in which the session committed, or can have.
     committed: HashSet<PathBuf>,
+    /// Those among them whose commits are not only there: a worktree has them
+    /// in the repository, and a clone or a copy when they were pushed.
+    delivered: HashSet<PathBuf>,
+    pushed: HashSet<PathBuf>,
     /// Those that the session made and took away, with nothing committed in
     /// them, and when.
     dropped: HashMap<PathBuf, When>,
+    /// Of those that the session made, the clones, and what they are there for.
+    clones: HashSet<PathBuf>,
+    meant_for: HashMap<PathBuf, MeantFor>,
     /// The files that changed so far, and those among them that the session
     /// made.
     seen: HashSet<PathBuf>,
@@ -1427,6 +1616,8 @@ struct Reader<'a> {
     /// See [`Work::undoing`].
     undoing: Vec<CanUndo>,
     doubts: Vec<Doubt>,
+    /// The files and folders that were put back.
+    put_back: HashMap<PathBuf, PutBack>,
     /// See [`Work::turned`].
     turned: Vec<Change>,
     unseen: Vec<UnseenRun>,
@@ -1605,10 +1796,13 @@ impl Reader<'_> {
                         is_on_part: false,
                         is_after_arrival: false,
                         is_on_other: false,
-                        copy_of: None,
+                        copy_of: Vec::new(),
+                        is_on_same: false,
                         is_on_undone: false,
+                        is_on_older: false,
                         lost_tests: None,
                         came: Vec::new(),
+                        came_in_part: Vec::new(),
                         is_apart: false,
                     }));
                 }
@@ -1701,6 +1895,9 @@ impl Reader<'_> {
                     for path in paths {
                         if matches!(extension(&path), Some("diff" | "patch")) {
                             self.versions.patches.insert(path.clone(), when);
+                            let is_of_changes = matches!(part.words[0].as_str(), "diff" | "git");
+                            let from = checkout.as_deref().filter(|_| is_of_changes);
+                            self.note_patch(&path, from, &named());
                         }
                         // `touch a.test.ts` leaves what is in it.
                         let tests = act.cuts.then(|| {
@@ -1757,7 +1954,9 @@ impl Reader<'_> {
                     let has_failed = is_ok == Some(false) && act.at + 1 == segments.len();
                     let is_all_gone = is_deep && is_sure();
                     for path in paths.into_iter().filter(|path| !is_missing(path)) {
-                        if is_all_gone && self.places.is_made(&path) {
+                        let is_checkout =
+                            || self.places.is_made(&path) || self.places.is_copy(&path);
+                        if is_all_gone && is_checkout() {
                             self.drop_checkout(&path, when);
                             continue;
                         }
@@ -1790,10 +1989,20 @@ impl Reader<'_> {
                     if back.is_empty() {
                         self.can_undo_by_copy(ended, &paths.iter().collect::<Vec<_>>(), &to);
                     }
+                    if is_sure {
+                        self.keep_copies(|reader| reader.bring_files(when, &paths, &to, &shown));
+                    }
                     let mut there = TestChange::default();
+                    let is_here = |path: &Path| is_inside(path, self.places.here());
+                    let is_brought = is_sure && is_here(&to);
+                    let is_brought = is_brought && !paths.iter().any(|path| is_here(path));
                     for path in &paths {
                         let (removed, gone, new) = self.move_tests(when, path, &to, by_git);
                         there = there.and(new);
+                        // `mv ../fix/src/a.ts src/`: the project has it now.
+                        if is_brought {
+                            continue;
+                        }
                         let path = path.clone();
                         let change = self.change_file(ended, path, Some(removed), 0, shown.clone());
                         if let Some(change) = change {
@@ -1801,8 +2010,8 @@ impl Reader<'_> {
                         }
                     }
                     if !back.is_empty() && back.len() == paths.len() {
-                        for (file, since) in back {
-                            self.bring_copy(ended, &file, since, is_sure, &shown);
+                        for ((file, since), from) in back.iter().zip(&paths) {
+                            self.bring_copy(ended, from, (file, *since), is_sure, &shown);
                         }
                         continue;
                     }
@@ -1832,6 +2041,9 @@ impl Reader<'_> {
                 }
                 Does::MayEdit => {
                     self.change(when, place, Kind::Possible, shown);
+                    if let Some(change) = self.changes.last_mut() {
+                        change.sets_up = gets_ready(&part.words);
+                    }
                     if act.cuts {
                         self.can_cut(checkout.as_deref());
                     }
@@ -1877,6 +2089,9 @@ impl Reader<'_> {
                 Does::FromGit => {
                     self.versions.forget_git(checkout.as_deref());
                     self.change(when, place, Kind::FromGit, shown.clone());
+                    if let Some(change) = self.changes.last_mut() {
+                        change.sets_up = gets_ready(&part.words);
+                    }
                     self.can_cut(checkout.as_deref());
                     self.forget_brought(when, checkout.as_deref(), None, From::Other);
                     if !has_failed && is_sure() {
@@ -1888,10 +2103,24 @@ impl Reader<'_> {
                             kept: Kept::Committed,
                         };
                         self.bring(&named(), checkout.as_deref(), way);
-                        let branch = new_branch(&segments[act.at].words);
-                        if let (Some(checkout), Some(branch)) = (&checkout, branch) {
-                            self.branches.add(checkout, Some(branch));
+                        let is_new = new_branch(&part.words).is_some();
+                        if let Some(checkout) = checkout.filter(|_| is_new) {
+                            self.note_branch(&checkout, &part.words);
                         }
+                    }
+                }
+                Does::Clean => {
+                    // Files that the session made can be among them.
+                    let has_new = self.has_new_files(checkout.as_deref());
+                    if has_new {
+                        self.versions.forget_git(checkout.as_deref());
+                    }
+                    self.change(when, place, Kind::FromGit, shown);
+                    self.can_cut(checkout.as_deref());
+                    if has_new {
+                        self.forget_brought(when, checkout.as_deref(), None, From::Other);
+                    } else if let Some(change) = self.changes.last_mut() {
+                        change.sets_up = true;
                     }
                 }
                 Does::Restore { mut paths, from } => {
@@ -1942,14 +2171,35 @@ impl Reader<'_> {
                         continue;
                     };
                     // A hook can have stopped it, and that shows only here.
-                    let is_made = said.next(&[GitSaid::Committed]).is_some()
-                        || has_worked(&segments, runs, act.at, is_ok_there) == Some(true);
+                    let is_said = said.next(&[GitSaid::Committed]).is_some();
+                    let is_nothing = said.next(&[GitSaid::NothingToCommit]).is_some();
+                    // `git status` and `git stash pop` say that too.
+                    let mut words = segments.iter().flat_map(|part| &part.words);
+                    let has_status = words.any(|word| matches!(word.as_str(), "status" | "stash"));
+                    if !is_said && is_nothing && is_ok == Some(false) && !has_status {
+                        continue;
+                    }
+                    let has_worked = has_worked(&segments, runs, act.at, is_ok_there);
+                    let is_made = is_said || has_worked == Some(true);
                     if all {
                         self.versions.stage(&checkout, &[], when, is_made);
                     }
                     self.versions.commit(&checkout, is_made.then_some(when));
                     self.uncommitted.remove(&checkout);
+                    let is_only_there =
+                        self.clones.contains(&checkout) || self.places.is_for_copies(&checkout);
+                    if !is_only_there && (is_made || has_worked.is_none()) {
+                        self.delivered.insert(checkout.clone());
+                    }
                     self.committed.insert(checkout);
+                }
+                Does::Push => {
+                    let has_worked = has_worked(&segments, runs, act.at, is_ok_there);
+                    let committed = checkout.filter(|checkout| {
+                        has_worked != Some(false) && self.committed.contains(checkout)
+                    });
+                    self.delivered.extend(committed.clone());
+                    self.pushed.extend(committed);
                 }
                 Does::PutAway(paths) => {
                     let said = said.next(&[GitSaid::Saved, GitSaid::NothingToSave]);
@@ -2001,16 +2251,21 @@ impl Reader<'_> {
                         self.leave_away(away);
                     }
                 }
-                Does::NewCheckout => {
-                    let branch = new_branch(&segments[act.at].words);
+                Does::NewCheckout { of, is_clone } => {
                     if let Some(folder) = &folder {
-                        self.branches.add(folder, branch);
+                        self.meant_for.remove(folder);
+                        self.note_branch(folder, &part.words);
+                        if is_clone {
+                            self.clones.insert(folder.clone());
+                        }
+                        if let Some(of) = of.filter(|_| is_sure()) {
+                            self.note_checkout(when, &of, folder);
+                        }
                     }
                 }
                 Does::NewBranch => {
-                    let branch = new_branch(&segments[act.at].words);
                     if let Some(checkout) = &checkout {
-                        self.branches.add(checkout, branch);
+                        self.note_branch(checkout, &part.words);
                     }
                 }
                 Does::DropCheckout(path) => {
@@ -2022,9 +2277,29 @@ impl Reader<'_> {
         }
     }
 
+    /// Whether the session made a file that git does not have, in `checkout` or
+    /// in the project, of which that can be a copy.
+    fn has_new_files(&self, checkout: Option<&Path>) -> bool {
+        let checkouts = [checkout, Some(self.places.here())];
+        self.made.iter().any(|path| {
+            let mut around = checkouts.into_iter().flatten();
+            let own = around.find(|checkout| is_inside(path, checkout));
+            own.is_some_and(|own| self.versions.since(own, path, From::Index).is_none())
+        })
+    }
+
     /// The checkout in the folder `path` is taken away.
     fn drop_checkout(&mut self, path: &Path, when: When) {
         self.take_away(path, true);
+        // Nothing else has what was committed in a detached worktree, a clone
+        // or a copy.
+        let is_only_there = self.meant_for.get(path) == Some(&MeantFor::Look)
+            || self.clones.contains(path)
+            || self.places.is_for_copies(path);
+        if is_only_there && !self.pushed.contains(path) {
+            self.committed.remove(path);
+            self.delivered.remove(path);
+        }
         if !self.committed.contains(path) {
             self.dropped.insert(path.to_path_buf(), when);
         }
@@ -2219,6 +2494,7 @@ impl Reader<'_> {
             is_turned_by_edit: false,
             came: Vec::new(),
             origin: None,
+            sets_up: false,
         });
     }
 
@@ -2301,6 +2577,7 @@ impl Reader<'_> {
             is_turned_by_edit: false,
             came: Vec::new(),
             origin: None,
+            sets_up: false,
         });
         self.changes.last_mut()
     }
@@ -2335,6 +2612,7 @@ impl Reader<'_> {
             is_turned_by_edit: false,
             came: Vec::new(),
             origin: None,
+            sets_up: false,
         });
     }
 
@@ -2432,11 +2710,13 @@ impl Reader<'_> {
         let removed = self.removed();
         self.forget_what_came_and_went();
         self.leave_out_what_went();
-        let mut checkouts = self.worked_on();
-        let own = self.own_checkouts(&checkouts);
+        self.bring_runs();
+        let asides = self.asides();
+        let mut checkouts = self.worked_on(&asides);
+        let own = self.own_checkouts(&checkouts, &asides);
         checkouts.extend(own.iter().cloned());
         let arrivals = self.arrivals(&checkouts);
-        self.leave_out_copies(&checkouts, &arrivals);
+        self.leave_out_copies(&checkouts, &arrivals, &asides);
         let is_own = |place: &Option<Place>| {
             let place = place.as_ref();
             place.is_some_and(|place| own.contains(&place.checkout))
@@ -2461,14 +2741,15 @@ impl Reader<'_> {
         // that no test was about: code in a worktree of the session, or in a
         // folder that is gone and can have been a checkout.
         let passes = passes_by_checkout(&self.runs);
-        let is_tested = |change: &Change| {
+        let is_tested_since = |change: &Change, when: When| {
             let checkout = change.place.as_ref().map(|place| place.checkout.as_path());
             let there = checkout.and_then(|checkout| passes.get(checkout));
             there.into_iter().flatten().any(|run| {
-                run.when.order() > change.when.order()
-                    && gap(run, change, change.when, &self.runs, &self.places).is_none()
+                run.when.order() > when.order()
+                    && gap(run, change, when, &self.runs, &self.places).is_none()
             })
         };
+        let is_tested = |change: &Change| is_tested_since(change, change.when);
         let is_untested = |change: &Change| {
             let can_be = |checkout: PathBuf| {
                 self.places.is_made(&checkout) || self.places.is_unknown(&checkout)
@@ -2545,7 +2826,26 @@ impl Reader<'_> {
             is_kept(&mut change.place, change.path.as_deref())
         };
         self.changes.retain_mut(is_about);
-        self.turned.retain_mut(is_about);
+        let mut turned_elsewhere = Vec::new();
+        let mut has_edits_elsewhere = false;
+        self.turned.retain_mut(|change| {
+            let place = change.place.clone();
+            let is_kept = is_about(change);
+            let is_one = |place: &Place| {
+                let own = place.checkout.as_path();
+                let is_known = own == self.places.here() || self.places.is_made(own);
+                (is_known || asides.has(own)) && !asides.is_left_out(own)
+            };
+            if !is_kept && place.as_ref().is_some_and(is_one) {
+                let mut change = change.clone();
+                change.place = place;
+                has_edits_elsewhere |= change.is_edit();
+                if !is_tested_since(&change, change.turned()) {
+                    turned_elsewhere.push(change);
+                }
+            }
+            is_kept
+        });
         // The work still has what is put away in a copy of it.
         let is_of_copy = |place: &Option<Place>| {
             let place = place.as_ref().filter(|place| own.contains(&place.checkout));
@@ -2553,21 +2853,29 @@ impl Reader<'_> {
         };
         self.put_away
             .retain_mut(|away| !is_of_copy(&away.place) && is_kept(&mut away.place, None));
+        let mut last_in = HashMap::new();
+        for run in &self.runs {
+            if let Some(place) = &run.place {
+                last_in.insert(place.checkout.clone(), run.when.order());
+            }
+        }
         let mut tests_elsewhere = None;
         let mut failed_elsewhere = None;
         let mut left_out = Vec::new();
         self.runs.retain_mut(|run| {
             let arrival = arrival(&run.place).filter(|_| !run.is_on_other);
             let is_sure = arrival.is_some_and(|arrival| is_since(run.when, arrival.sure));
-            run.is_after_arrival =
-                is_sure || arrival.is_some_and(|arrival| is_since(run.when, arrival.possible));
-            run.is_on_part |= run.is_after_arrival && !is_sure;
-            let is_kept = run.is_after_arrival || is_kept(&mut run.place, None);
+            let can_be = arrival.is_some_and(|arrival| is_since(run.when, arrival.possible));
+            run.is_on_part |= can_be && !is_sure;
+            let is_there = is_sure || can_be || run.is_on_same;
+            run.is_after_arrival |= is_there;
+            let is_kept = is_there || is_kept(&mut run.place, None);
             run.is_apart = is_own(&run.place);
             run.came.retain(has_come);
+            run.came_in_part.retain(has_come);
             let is_elsewhere = !is_kept || run.is_on_part || run.is_apart;
-            if run.has_tested() && is_elsewhere {
-                tests_elsewhere = Some(run.command);
+            if let Some(result) = run.result.filter(|_| run.has_tested() && is_elsewhere) {
+                tests_elsewhere = Some((run.command, result));
             }
             if !is_kept {
                 left_out.extend(run.left_out());
@@ -2593,14 +2901,19 @@ impl Reader<'_> {
             shown: std::mem::take(&mut self.shown).sorted(),
             runs: self.runs,
             standings: Vec::new(),
+            moves: Moves::default(),
             changes: self.changes,
             turned: self.turned,
+            turned_elsewhere,
+            has_edits_elsewhere,
+            dropped: self.dropped,
             put_away: self.put_away,
             tests_elsewhere,
             in_part: HashSet::new(),
             by_script,
             failed_elsewhere,
             left_out,
+            last_in,
             undoing: self.undoing,
             unseen: self.unseen,
             restored: self.restored,
@@ -2622,8 +2935,16 @@ fn gap(run: &Ran, change: &Change, when: When, runs: &[Ran], places: &Places) ->
     if !is_there(run) {
         return Some(Gap::Folder);
     }
+    // Also in a copy that had the same code.
+    let is_of_copy = |other: &Ran| {
+        let own = change.place.as_ref().map(|place| &place.checkout);
+        own.is_some_and(|own| other.copy_of.contains(own))
+    };
     let is_test_of_it = |other: &Ran| {
-        let knows = path.map_or_else(|| is_there(other), |path| other.knows(path));
+        let knows = path.map_or_else(
+            || is_there(other) || is_of_copy(other),
+            |path| other.knows(path),
+        );
         other.is_test() && other.result.is_some() && knows
     };
     if !run.is_test() && runs.iter().any(is_test_of_it) {

@@ -232,6 +232,19 @@ fn one_failed_test_tells_when_the_summary_is_not_there() {
         );
     }
     assert_eq!(said(R::Tap, cut, "✖ closes it (0.1ms) # TODO"), None);
+    // `xcodebuild test -retry-tests-on-failure`: it passed the second time.
+    let case =
+        |test: &str, said: &str| format!("Test Case '-[AppTests {test}]' {said} (0.1 seconds).");
+    let again = [case("testA", "failed"), case("testA", "passed")];
+    for tool in [R::Swift, R::Xcode] {
+        let said = |lines: &[String]| said(tool, View::default(), &lines.join("\n"));
+        assert_eq!(said(&again), None);
+        let other = case("testB", "failed");
+        let lines = [&again[..], std::slice::from_ref(&other)].concat();
+        assert_eq!(said(&lines), failed(&other));
+        let backwards = [again[1].clone(), again[0].clone()];
+        assert_eq!(said(&backwards), failed(&again[0]));
+    }
     // With it, the summary is the line to show.
     let text = "test a ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored;";
     assert_eq!(

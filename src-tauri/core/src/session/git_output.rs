@@ -31,6 +31,8 @@ pub enum GitSaid {
     FastForward,
     /// `git commit` made one.
     Committed,
+    /// It found nothing to put in one.
+    NothingToCommit,
     /// `git checkout` found the files as they were to be.
     Unchanged,
     /// git refused to do what the command says, and changed nothing.
@@ -188,6 +190,10 @@ pub(crate) fn git_said(command: &str, text: &str) -> Vec<GitSaid> {
                 r"^\[(?:detached HEAD|\S+)(?: \(root-commit\))? [0-9a-f]{7,64}\] ",
             ),
             (
+                GitSaid::NothingToCommit,
+                r"^(?:nothing to commit, |nothing added to commit but |no changes added to commit )",
+            ),
+            (
                 GitSaid::Unchanged,
                 r"^(?:Already on '(?<branch>.+)'|Updated 0 paths from .+)$",
             ),
@@ -247,6 +253,14 @@ mod tests {
     #[test]
     fn what_git_did() {
         use GitSaid::*;
+        for output in [
+            "On branch main\nnothing to commit, working tree clean",
+            "On branch main\nUntracked files:\n\tb\n\nnothing added to commit but untracked files present (use \"git add\" to track)",
+            "On branch main\nChanges not staged for commit:\n\tmodified:   a\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")",
+        ] {
+            let said = git_said("git commit -qm x", output);
+            assert_eq!(said, [NothingToCommit], "{output}");
+        }
         for (output, expected) in [
             (
                 "Saved working directory and index state WIP on main: 1a2b3c4 first\n",
@@ -259,7 +273,7 @@ mod tests {
             ("No local changes to save", &[NothingToSave]),
             (
                 "On branch main\nChanges not staged for commit:\n\tmodified:   a.py\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\nDropped refs/stash@{0} (8a7c1d2e3f)",
-                &[Dropped],
+                &[NothingToCommit, Dropped],
             ),
             (
                 "Auto-merging a.py\nCONFLICT (content): Merge conflict in a.py\nThe stash entry is kept in case you need it again.",

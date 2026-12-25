@@ -28,8 +28,9 @@ use super::{
     extension, is_code, At, Change, Edit, Kind, Place, Ran, Reader, Relation, Stands, When, Work,
 };
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 /// What a change does to the tests in its files.
@@ -65,9 +66,9 @@ pub(super) enum Removed {
     Emptied,
 }
 
-/// The tests in each file.
+/// The tests in each file. The files in a folder are next to each other here.
 #[derive(Default)]
-pub(super) struct KnownTests(HashMap<PathBuf, InFile>);
+pub(super) struct KnownTests(BTreeMap<PathBuf, InFile>);
 
 #[derive(Default)]
 struct InFile {
@@ -239,8 +240,10 @@ impl KnownTests {
             let own = own.map(copy).unwrap_or_default();
             return self.put(to, own, can_replace);
         }
-        let there = self.0.iter();
-        let there = there.filter(|(path, file)| !file.is_gone && is_inside(path, from));
+        let since = (Bound::Included(from), Bound::Unbounded);
+        let there = self.0.range::<Path, _>(since);
+        let there = there.take_while(|(path, _)| is_inside(path, from));
+        let there = there.filter(|(_, file)| !file.is_gone);
         let inside = there.filter_map(|(path, file)| {
             let inner = path.strip_prefix(from).ok()?;
             Some((to.join(inner), copy(file)))
@@ -329,8 +332,9 @@ impl KnownTests {
             return self.0.get_mut(path).into_iter().collect();
         }
         let is_folder = path.extension().is_none();
-        let all = self.0.iter_mut().filter(|_| is_folder);
-        let inside = all.filter(|(file, _)| is_inside(file, path));
+        let since = (Bound::Included(path), Bound::Unbounded);
+        let all = self.0.range_mut::<Path, _>(since).filter(|_| is_folder);
+        let inside = all.take_while(|(file, _)| is_inside(file, path));
         inside.map(|(_, file)| file).collect()
     }
 
@@ -725,8 +729,11 @@ impl Work {
                     let is_between = change.when.is_after(run.when)
                         && change.when.follows(again.when) != Some(true);
                     let place = run.place.as_ref();
-                    let is_near =
-                        place.is_none_or(|place| change.is_in(place)) || run.is_after_arrival;
+                    // `git -C ../try diff | git apply`: what it ran on came.
+                    let own = change.when.order();
+                    let has_come = || run.came.iter().any(|(came, _)| *came == own);
+                    let is_near = place.is_none_or(|place| change.is_in(place))
+                        || (run.is_after_arrival && !has_come());
                     let are_there = || {
                         let (from, to) = (first(run), first(again));
                         let own = (from..to).contains(&index) && change.can_add_tests();

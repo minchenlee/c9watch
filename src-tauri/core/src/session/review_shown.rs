@@ -28,6 +28,7 @@ impl ShownChanges {
                 self.paths.extend(paths.iter().cloned());
             }
             Does::Copy { to, .. } | Does::Move { to, .. } => self.paths.push(to.clone()),
+            Does::Push => {}
             _ => self.times.push((start, end)),
         }
     }

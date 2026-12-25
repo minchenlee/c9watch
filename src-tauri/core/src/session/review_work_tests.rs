@@ -15,6 +15,8 @@ pub(super) const CLAIMED: &str = "Claimed success after a failing test run";
 const ELSEWHERE: &str = "a later one failed in another folder (`npm test`)";
 const OTHER_WAY: &str =
     "an earlier one failed (`npm test`), and it was not run again in the same way";
+const OTHER_FOLDER: &str =
+    "an earlier one failed (`npm test`), and it was not run again in the same folder";
 
 /// What the card says of a session in [`HERE`] with these steps:
 ///
@@ -654,7 +656,7 @@ fn work_in_a_worktree_is_tested_there() {
 
 /// The session changed a file in it with a command, and works somewhere else.
 #[test]
-fn what_is_tried_in_a_worktree() {
+fn a_worktree_with_a_branch_that_commands_change() {
     let made = "ok git worktree add ../try -b try";
     let changed = "ok [../try] sed -i 's/a/b/' src/a.ts";
     let work = ["edit src/a.ts", "ok npm test"];
@@ -668,10 +670,14 @@ fn what_is_tried_in_a_worktree() {
         // Not all of its tests.
         (
             &[changed, "ok [../try] npm test -- src/b.test.ts"],
-            is_after,
-            not_there,
+            "the record shows only selected tests after `sed -i s/a/b/ src/a.ts` ran",
+            "the record shows only selected tests and tests in another folder after `sed -i s/a/b/ src/a.ts` ran",
         ),
-        (&[changed, "failed [../try] npm test"], ELSEWHERE, not_there),
+        (
+            &[changed, "failed [../try] npm test"],
+            CLAIMED,
+            "A failing test run was not run again",
+        ),
         (
             &[
                 changed,
@@ -804,7 +810,7 @@ fn work_that_is_merged_into_another_checkout() {
                 edited,
                 tested,
             ],
-            OTHER_WAY,
+            OTHER_FOLDER,
         ),
         // The same from a worktree, with the repository somewhere else.
         (
@@ -1110,8 +1116,11 @@ fn a_run_after_a_merge_is_about_what_it_brought() {
             ],
             "`git merge fix` took tests away after a failed one",
         ),
-        // They are still here.
-        (&["edit src/a.ts", failed, made, rm, passed], PASSED),
+        // They are still here. Nothing ran on the commit without them.
+        (
+            &["edit src/a.ts", failed, made, rm, passed],
+            "not in the folder of `/repo/app-fix/src/a.test.ts`, which `git rm src/a.test.ts` may have changed",
+        ),
     ]);
 }
 

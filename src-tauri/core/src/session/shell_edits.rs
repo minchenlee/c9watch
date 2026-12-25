@@ -108,13 +108,31 @@ pub(crate) enum Does {
     /// `git stash drop`
     ThrowAway,
     /// `git worktree add`, `git clone`: the folder is that of a new
-    /// checkout.
-    NewCheckout,
+    /// checkout. `of`: a folder of the one whose last commit it has, when it
+    /// has that.
+    NewCheckout { of: Option<PathBuf>, is_clone: bool },
     /// `git switch -c fix`: the checkout is on a new branch, with the files as
     /// they are.
     NewBranch,
     /// `git worktree remove`: takes the checkout in this folder away.
     DropCheckout(PathBuf),
+    /// `git push`: what is committed in the checkout is somewhere else too.
+    Push,
+    /// `git clean -fd`: takes away the files that git does not have.
+    Clean,
+}
+
+/// What a new checkout is there for, by the words of the command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MeantFor {
+    /// To work on a new branch, which it names: `git worktree add -b fix
+    /// ../fix`.
+    Work,
+    /// To look at a version of the code, with no branch to go on with: `git
+    /// worktree add --detach ../base`, `git worktree add ../base HEAD~1`.
+    Look,
+    /// That is not known.
+    Any,
 }
 
 /// Which version of a file git puts back.
@@ -201,7 +219,7 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
             };
             for does in done(segment, &functions, &cx) {
                 let folder = match does {
-                    Does::NewCheckout => new_checkout(segment, &cx),
+                    Does::NewCheckout { .. } => new_checkout(segment, &cx),
                     _ => folder.clone(),
                 };
                 add(does, folder);
@@ -492,11 +510,20 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
         "add" | "stage" => return staged(args, cx),
         "merge" => Does::Merge,
         "pull" | "rebase" => Does::Update,
-        "clone" => Does::NewCheckout,
+        "clone" => Does::NewCheckout {
+            of: cloned(args, cx),
+            is_clone: true,
+        },
         "worktree" => {
             let mut words = names().map(String::as_str);
             match words.next() {
-                Some("add") => Does::NewCheckout,
+                Some("add") => Does::NewCheckout {
+                    of: cx
+                        .folder
+                        .filter(|_| has_last_commit(args))
+                        .map(Path::to_path_buf),
+                    is_clone: false,
+                },
                 Some("remove") => Does::DropCheckout(cx.files(words)?.pop()?),
                 _ => return None,
             }
@@ -574,8 +601,9 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
                 arg == "--dry-run"
                     || (!arg.starts_with("--") && arg.starts_with('-') && arg.contains('n'))
             };
-            (!args.iter().any(is_dry)).then_some(Does::FromGit)?
+            (!args.iter().any(is_dry)).then_some(Does::Clean)?
         }
+        "push" => (!has(&["--dry-run", "-n", "--delete", "-d"])).then_some(Does::Push)?,
         "submodule" => has(&["update", "add", "sync"]).then_some(Does::FromGit)?,
         "lfs" => has(&["pull", "checkout"]).then_some(Does::FromGit)?,
         _ if GIT_LEAVES_FILES.contains(&command) => return None,
@@ -588,33 +616,108 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
 /// The branch that a git command makes: `git switch -c fix`, `git worktree add
 /// ../app-fix`. `None`: it makes none, or that is not known.
 pub(super) fn new_branch(words: &[String]) -> Option<&str> {
-    let at = program_at(words)?.at + 1;
-    let at = skip_options(words, at, GIT_OPTIONS);
-    let (command, args) = words.get(at..)?.split_first()?;
-    let is_new = |arg: &String| {
-        let options = ["-b", "-B", "-c", "-C", "--create", "--force-create"];
-        options.contains(&arg.as_str())
-    };
-    let named = args.iter().position(is_new).and_then(|at| args.get(at + 1));
+    let (command, args) = of_git(words)?;
+    let named = named_branch(args);
     let mut names = args.iter().filter(|arg| !arg.starts_with('-'));
-    let is_detached = || args.iter().any(|arg| arg == "--detach" || arg == "-d");
     let name = match command.as_str() {
         "checkout" | "switch" => named?,
         "branch" => names.next_back()?,
         // Without a name, it is that of the folder.
         "worktree" if named.is_some() => named?,
-        "worktree" if names.next()? == "add" && !is_detached() => {
+        "worktree" if names.next()? == "add" && !is_detached(args) => {
             let folder = names.next()?.trim_end_matches('/');
             return match names.next() {
                 None => folder.rsplit('/').next(),
-                Some(name) => Some(name)
-                    .filter(|name| version(name) == From::Other)
-                    .map(String::as_str),
+                Some(name) => Some(name.as_str()).filter(|name| !is_commit(name)),
             };
         }
         _ => return None,
     };
     Some(name)
+}
+
+/// The command that the words of a git command name, and its arguments.
+fn of_git(words: &[String]) -> Option<(&String, &[String])> {
+    let at = program_at(words)?.at + 1;
+    let at = skip_options(words, at, GIT_OPTIONS);
+    words.get(at..)?.split_first()
+}
+
+/// The new branch that an option of a git command names: `-b fix`.
+fn named_branch(args: &[String]) -> Option<&String> {
+    let is_new = |arg: &String| {
+        let options = ["-b", "-B", "-c", "-C", "--create", "--force-create"];
+        options.contains(&arg.as_str())
+    };
+    args.iter().position(is_new).and_then(|at| args.get(at + 1))
+}
+
+fn is_detached(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--detach" || arg == "-d")
+}
+
+/// Whether `name` stands for a commit, and is no branch of this repository:
+/// `HEAD~1`, `origin/main`, `1a2b3c4`, `v1.2.0`, `$BASE`.
+fn is_commit(name: &str) -> bool {
+    let is_hash = name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit());
+    let number = name.strip_prefix('v').unwrap_or(name);
+    let is_tag = number.contains('.') && number.chars().all(|c| c.is_ascii_digit() || c == '.');
+    let around = name.split('/').next().unwrap_or_default();
+    is_hash
+        || is_tag
+        || name.contains(['~', '^', '@', '$', '`'])
+        || name.starts_with("HEAD")
+        || (matches!(around, "origin" | "upstream" | "refs") && around != name)
+}
+
+/// The commit or branch that `git worktree add` with its arguments names for
+/// the new checkout.
+fn named_version(args: &[String]) -> Option<&str> {
+    let mut names = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        at = skip_options(args, at, &["-b", "-B", "--reason"]);
+        names.extend(args.get(at));
+        at += 1;
+    }
+    // `add`, and the folder.
+    names.get(2).map(|name| name.as_str())
+}
+
+/// Whether what `git worktree add` with its arguments makes has the last
+/// commit of the checkout that it is run in.
+fn has_last_commit(args: &[String]) -> bool {
+    let is_head = named_version(args).is_none_or(|name| version(name) == From::Head);
+    is_head && !args.iter().any(|arg| arg == "--orphan")
+}
+
+/// The checkout on this computer whose last commit `git clone` with its
+/// arguments gets: `git clone . /tmp/try`.
+fn cloned(args: &[String], cx: &Context) -> Option<PathBuf> {
+    let options = ["-b", "--branch", "--revision", "--no-checkout"];
+    let is_other = args
+        .iter()
+        .any(|arg| options.contains(&arg.as_str()) || arg.starts_with("--branch="));
+    let source = args.iter().find(|arg| !arg.starts_with('-'))?;
+    let is_path = source.starts_with(['.', '/', '~']) && !source.ends_with(".git");
+    let files = (is_path && !is_other).then(|| cx.files([source.as_str()].into_iter()))??;
+    files.into_iter().next()
+}
+
+/// What the checkout that `words` makes is there for, or the one in which they
+/// make a branch.
+pub(super) fn meant_for(words: &[String]) -> MeantFor {
+    let Some((command, args)) = of_git(words) else {
+        return MeantFor::Any;
+    };
+    if named_branch(args).is_some() && command != "clone" {
+        return MeantFor::Work;
+    }
+    let is_to_look = || is_detached(args) || named_version(args).is_some_and(is_commit);
+    match command.as_str() {
+        "worktree" if is_to_look() => MeantFor::Look,
+        _ => MeantFor::Any,
+    }
 }
 
 /// Which version the commit `name` stands for.
@@ -763,7 +866,6 @@ const GIT_LEAVES_FILES: &[&str] = &[
     "pack-refs",
     "patch-id",
     "prune",
-    "push",
     "range-diff",
     "reflog",
     "remote",
@@ -874,7 +976,6 @@ mod tests {
                     "git switch main",
                     "git restore \"$file\"",
                     "git reset --keep HEAD~1",
-                    "git clean -fd",
                     "git submodule update --init",
                     // Not the last one.
                     "git stash apply stash@{1}",
@@ -1022,13 +1123,19 @@ mod tests {
                 ],
             ),
             (Some(FromGit), &["git checkout -b fix origin/main"]),
+            (
+                Some(Push),
+                &["git push", "git push --force-with-lease -u origin fix"],
+            ),
+            (Some(Clean), &["git clean -fd", "git clean -fdx src"]),
             // An alias of the person.
             (Some(MayEdit), &["git sync"]),
             (
                 None,
                 &[
                     "git status && git fetch && git log --oneline -3",
-                    "git push --force-with-lease",
+                    "git push --dry-run",
+                    "git push origin --delete fix",
                     "git branch fix",
                     "git add -p",
                     "git add -N a.ts",
@@ -1053,6 +1160,15 @@ mod tests {
     #[test]
     fn where_a_command_does_it() {
         use Does::*;
+        // Of the last commit in that folder, or of another version.
+        let worktree = |of: Option<&str>| NewCheckout {
+            of: of.map(PathBuf::from),
+            is_clone: false,
+        };
+        let clone = |of: Option<&str>| NewCheckout {
+            of: of.map(PathBuf::from),
+            is_clone: true,
+        };
         for (command, expected, folder) in [
             ("git merge a", Merge, Some("/work/app")),
             ("git -C ../lib merge a", Merge, Some("/work/lib")),
@@ -1063,21 +1179,37 @@ mod tests {
             ("docker compose exec web npm test", Run, Some("/work/app")),
             (
                 "git worktree add ../base main",
-                NewCheckout,
+                worktree(None),
                 Some("/work/base"),
             ),
             (
-                "git worktree add -b fix ../fix",
-                NewCheckout,
+                "git worktree add -b fix ../fix origin/main",
+                worktree(None),
                 Some("/work/fix"),
             ),
             (
+                "git worktree add -b fix ../fix",
+                worktree(Some("/work/app")),
+                Some("/work/fix"),
+            ),
+            (
+                "git -C ../lib worktree add --detach /work/base HEAD",
+                worktree(Some("/work/lib")),
+                Some("/work/base"),
+            ),
+            (
                 "git clone --depth 1 https://git.test/me/lib.git",
-                NewCheckout,
+                clone(None),
                 Some("/work/app/lib"),
             ),
-            ("git clone me:lib /tmp/lib", NewCheckout, Some("/tmp/lib")),
-            ("gh repo clone me/lib", NewCheckout, Some("/work/app/lib")),
+            ("git clone me:lib /tmp/lib", clone(None), Some("/tmp/lib")),
+            (
+                "git clone -q . /tmp/lib",
+                clone(Some("/work/app")),
+                Some("/tmp/lib"),
+            ),
+            ("git clone -b fix . /tmp/lib", clone(None), Some("/tmp/lib")),
+            ("gh repo clone me/lib", clone(None), Some("/work/app/lib")),
         ] {
             // `/tmp` is a link on macOS.
             let folder = folder.map(|folder| absolute_path(folder, None, None));
@@ -1178,6 +1310,9 @@ mod tests {
             ("git worktree add ../app-fix fix", Some("fix")),
             // It has the version of another one.
             ("git worktree add ../base HEAD", None),
+            ("git worktree add ../base HEAD~2", None),
+            ("git worktree add ../base origin/main", None),
+            ("git worktree add ../base 1a2b3c4d", None),
             ("git worktree add --detach ../base", None),
             ("git worktree remove ../base", None),
             ("git checkout fix", None),
@@ -1185,6 +1320,32 @@ mod tests {
         ] {
             let words: Vec<String> = command.split(' ').map(str::to_string).collect();
             assert_eq!(new_branch(&words), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn what_a_checkout_is_meant_for() {
+        use MeantFor::*;
+        for (command, expected) in [
+            ("git worktree add -b fix ../fix", Work),
+            ("git worktree add /tmp/fix -b fix origin/main", Work),
+            ("git switch -c fix", Work),
+            ("git checkout -b fix main", Work),
+            ("git worktree add --detach ../base", Look),
+            ("git worktree add --detach ../base HEAD", Look),
+            ("git worktree add ../base HEAD~1", Look),
+            ("git worktree add ../base main", Any),
+            ("git worktree add -f ../base origin/develop", Look),
+            ("git worktree add ../base v1.2.0", Look),
+            ("git worktree add ../fix", Any),
+            ("git worktree add ../fix feat/login", Any),
+            ("git worktree add ../fix origin-fix", Any),
+            ("git clone me:lib /tmp/lib", Any),
+            ("git clone -b fix me:lib /tmp/lib", Any),
+            ("gh repo clone me/lib", Any),
+        ] {
+            let words: Vec<String> = command.split(' ').map(str::to_string).collect();
+            assert_eq!(meant_for(&words), expected, "{command}");
         }
     }
 
@@ -1264,7 +1425,7 @@ mod tests {
             let acts = acts(command, None, None);
             acts.last().map(|act| act.text.clone())
         };
-        let shown = text("npm test && git merge a && git push");
+        let shown = text("npm test && git merge a && git status");
         assert_eq!(shown.as_deref(), Some("git merge a"));
         let shown = text(&format!(
             "python3 -c 'import os\nos.remove(\"{}\")'",

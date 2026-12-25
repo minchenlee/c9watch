@@ -333,6 +333,30 @@ fn what_ran_in_between_says_something() {
     ]);
 }
 
+/// git put the file back, or can have, and then the same change is made again:
+/// what ran before that ran on what is there now.
+#[test]
+fn a_change_that_is_made_again() {
+    let (edit, other) = ("edit src/a.ts => a to b", "edit src/a.ts => a to c");
+    let restore = "ok git checkout -- src";
+    check(&[
+        (&[edit, "ok npm test", restore, FAILED, edit], BACK),
+        (&[edit, "ok npm test", restore, FAILED, other], CLAIMED),
+        (&[edit, FAILED, restore, "ok npm test", edit], EDITED),
+        // It is not known whether git had the first one.
+        (
+            &[
+                "ok sed -i 's/a/b/' src/a.ts",
+                "ok npm test",
+                "ok git reset -q --hard HEAD",
+                FAILED,
+                "ok sed -i 's/a/b/' src/a.ts",
+            ],
+            NOT_KNOWN,
+        ),
+    ]);
+}
+
 /// A pass on code that is not there at the end is none.
 #[test]
 fn a_run_that_passed_before_the_code_was_put_back() {

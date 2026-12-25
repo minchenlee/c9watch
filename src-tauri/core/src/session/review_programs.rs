@@ -19,8 +19,10 @@ use super::review_launchers::launched;
 use super::review_names::spelled;
 use super::review_rules::pattern;
 use super::review_runners::{
-    is_interpreter, known_tool, manager_command, name_parts, options_with_value, run_in, tool_name,
+    is_interpreter, known_tool, manager_command, name_parts, options_with_value, run_in, script_at,
+    tool_name,
 };
+use super::review_scope::language_of;
 use super::review_work::{is_code, is_made_by_a_build};
 use super::shell::{skip_options, SHELL_PROGRAMS};
 use super::shell_edits::Does;
@@ -181,7 +183,10 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
                 Some(folder) => cx.write([folder].into_iter()),
                 None => may_edit(true),
             },
-            ("repo", "clone") => Some(Does::NewCheckout),
+            ("repo", "clone") => Some(Does::NewCheckout {
+                of: None,
+                is_clone: true,
+            }),
             ("repo", "sync") | ("pr", "checkout") => Some(Does::FromGit),
             ("pr", "merge") => args
                 .has(&["-d", "--delete-branch"])
@@ -676,6 +681,54 @@ fn package_manager(name: &str, args: Args) -> Option<Does> {
     can_edit.then_some(Does::MayEdit)
 }
 
+/// Whether a command gets a project ready, as far as its words tell: it
+/// installs what that needs, or makes code from what is there: `npm install`,
+/// `npx prisma generate`, `./gen.sh`. The code that was written by hand stays
+/// as it is.
+pub(super) fn gets_ready(words: &[String]) -> bool {
+    let is_one = |name: &str| {
+        let mut ways = "alembic bootstrap ci codegen collectstatic deps gen generate generator \
+                        generators husky init install migrate migrations postinstall prepare \
+                        proto protoc protos pub rebuild resolve schema seed setup sync tidy types \
+                        xcodegen"
+            .split_whitespace();
+        let parts = name_parts(name);
+        ways.any(|way| parts.iter().any(|part| part == way))
+    };
+    let words = launched(words).unwrap_or(words);
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    let name = tool_name(program);
+    if matches!(name.as_str(), "npm" | "pnpm" | "yarn" | "bun" | "deno") {
+        let from = manager_command(&name, args);
+        return match Args(args).command(from) {
+            ("", _) => name == "yarn",
+            ("i", _) => true,
+            ("run" | "run-script" | "task", script) => is_one(script),
+            (command, _) => is_one(command),
+        };
+    }
+    // `python3 manage.py migrate`
+    let is_program = is_interpreter(&name) || SHELL_PROGRAMS.contains(&name.as_str());
+    let (name, args) = match is_program {
+        true => match script_at(&name, args) {
+            Some(at) => (tool_name(&args[at]), &args[at + 1..]),
+            None => return false,
+        },
+        false => (name, args),
+    };
+    let (command, next) = Args(args).command(0);
+    // `git submodule update --init`: what the commit names.
+    if name == "git" {
+        return matches!(command, "submodule" | "lfs");
+    }
+    // Not `./break.py src/setup.ts`; `prisma db push`.
+    let is_word = |word: &str| !word.contains('/') && language_of(Path::new(word)).is_none();
+    let is_ready = |word: &str| is_word(word) && is_one(word);
+    is_one(&name) || is_ready(command) || is_ready(next) || (command, next) == ("db", "push")
+}
+
 /// `npm pkg set scripts.test=vitest`
 fn sets_a_script(args: Args) -> bool {
     let words: Vec<&str> = args.names().map(String::as_str).take(3).collect();
@@ -989,6 +1042,48 @@ mod tests {
             "gh run download 1 -n baselines",
         ] {
             assert_eq!(does(command), [Does::MayEdit], "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_get_a_project_ready() {
+        let is_ready = |command: &str| {
+            let words: Vec<String> = command.split(' ').map(str::to_string).collect();
+            gets_ready(&words)
+        };
+        for command in [
+            "npm install --legacy-peer-deps",
+            "pnpm --filter web i",
+            "yarn",
+            "npm run db:migrate",
+            "yarn codegen",
+            "npx prisma generate",
+            "npx prisma db push",
+            "npx svelte-kit sync",
+            "uv sync",
+            "go mod tidy",
+            "make protos",
+            "bin/rails db:setup",
+            "python3 manage.py migrate",
+            "bash scripts/setup.sh",
+            "./gen.sh",
+            "git submodule update --init",
+        ] {
+            assert!(is_ready(command), "{command}");
+        }
+        for command in [
+            "npm run format",
+            "npx some-tool",
+            "npx prettier --write src",
+            "make release",
+            "python3 break.py src/setup.ts",
+            "./break.sh types.ts",
+            "bash scripts/mutate.sh",
+            "claude -p 'Break the tests'",
+            "git checkout setup",
+            "python3 -c 'import os'",
+        ] {
+            assert!(!is_ready(command), "{command}");
         }
     }
 

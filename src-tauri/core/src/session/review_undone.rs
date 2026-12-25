@@ -21,7 +21,7 @@
 //! `b` of `a`), what ran in between says nothing about the work
 //! ([`super::Ran::is_on_part`]).
 
-use super::super::review::is_inside;
+use super::super::review::{is_inside, is_same};
 use super::super::review_rules::GIT_OPTIONS;
 use super::super::review_runners::tool_name;
 use super::super::review_runs::{EachRun, Went};
@@ -30,7 +30,9 @@ use super::super::shell::{
 };
 use super::super::shell_edits::From;
 use super::super::test_choice::Chooses;
-use super::{holds_tests, Change, Place, Ran, Reader, Relation, TestChange, When, Work};
+use super::{
+    holds_tests, At, Change, Place, Ran, Reader, Relation, RunResult, TestChange, When, Work,
+};
 use std::collections::{HashMap, HashSet};
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -206,12 +208,21 @@ pub(super) struct Doubt {
     checkout: Option<PathBuf>,
     /// The file or folder that can have been changed back. `None`: not known.
     path: Option<PathBuf>,
+    /// Which files there it is about, if the record has all of them.
+    files: Option<HashSet<PathBuf>>,
     from: When,
     to: When,
     /// What ran in between did not run on it if something changed the file
     /// then. If not, it is not known whether the file is as it was, and that
     /// is a change of its own: this is only about runs that did not pass.
     is_sure: bool,
+}
+
+/// When a file or folder was put back the last time, and what: that of then,
+/// apart from the changes of which the record has the file.
+pub(super) struct PutBack {
+    when: At,
+    since: At,
 }
 
 impl Doubt {
@@ -221,6 +232,16 @@ impl Doubt {
         checkout.is_none_or(|checkout| *checkout == place.checkout)
             && when.follows(self.from) != Some(false)
             && when.follows(self.to) != Some(true)
+    }
+
+    /// When this can have undone `change`, and what did it did not say so.
+    fn can_have_undone(&self, change: &Change) -> Option<When> {
+        let is_since = change.when.order() < self.to.order();
+        let is_known = self.is_sure || self.from.order() > change.when.order();
+        let own = self.checkout.as_ref();
+        let place = change.place.as_ref();
+        let is_there = own.is_none_or(|own| place.is_some_and(|place| place.checkout == *own));
+        (is_since && !is_known && is_there && self.is_about(change)).then_some(self.to)
     }
 
     /// Whether `change` can have been changed back.
@@ -392,7 +413,7 @@ impl Reader<'_> {
         let (back, new): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(back);
         for from in back {
             if let Some((file, since)) = self.versions.of_copy(from, to) {
-                self.bring_copy(when, &file, since, is_sure, shown);
+                self.bring_copy(when, from, (&file, since), is_sure, shown);
             }
         }
         if !new.is_empty() {
@@ -435,17 +456,19 @@ impl Reader<'_> {
         });
     }
 
-    /// The copy of `file` that is there since `since` is put in its place.
+    /// What is at `from`, a copy `of` a file or folder that is there since
+    /// that time, is put in its place.
     pub(super) fn bring_copy(
         &mut self,
         when: When,
-        file: &Path,
-        since: When,
+        from: &Path,
+        of: (&Path, When),
         is_sure: bool,
         shown: &str,
     ) {
+        let (file, since) = of;
         if is_sure {
-            self.put_back(when, file, since, &HashMap::new());
+            self.put_back(when, file, since, &HashMap::new(), Some(from));
         } else {
             self.doubt(when, file, Some(since));
             let tests = self.forget_tests(file);
@@ -474,7 +497,7 @@ impl Reader<'_> {
         let since = since(&path);
         let is_known = is_sure && since.is_some() && inside.is_some();
         if let (true, Some(since), Some(inside)) = (is_known, since, inside) {
-            self.put_back(when, &path, since, &inside);
+            self.put_back(when, &path, since, &inside, None);
         } else {
             self.doubt(when, &path, since);
             self.change_from_git(when, path.clone(), from, shown.to_string());
@@ -509,49 +532,102 @@ impl Reader<'_> {
 
     /// The file at `path`, or all in the folder, is again as it was at
     /// `since`. `inside`: when some of the files in the folder were as they
-    /// are now, if that was not then.
-    fn put_back(&mut self, when: When, path: &Path, since: When, inside: &HashMap<PathBuf, When>) {
+    /// are now, if that was not then. `from`: the copy that it was put back
+    /// from. What was changed in that came with it before, and does again.
+    fn put_back(
+        &mut self,
+        when: When,
+        path: &Path,
+        since: When,
+        inside: &HashMap<PathBuf, When>,
+        from: Option<&Path>,
+    ) {
         self.restored = self.restored.max(when.end);
         self.versions.forget_copy(path);
         self.known.changed(path);
-        let place = self.place_at(path);
-        let since = |change: &Change| {
-            let own = change.is_about().and_then(|own| inside.get(own));
-            own.unwrap_or(&since).order()
+        self.doubt_unnamed(when, path, since);
+        let since_of = |own: &Path| inside.get(own).unwrap_or(&since).order();
+        // What can have been put back since then does not matter any more.
+        self.doubts.retain_mut(|doubt| {
+            let is_later = |own: &Path| since_of(own) < doubt.to.order();
+            let is_over = |own: &Path| {
+                let mut others = inside.keys().filter(|other| is_inside(other, own));
+                is_inside(own, path) && is_later(own) && others.all(|other| is_later(other))
+            };
+            if doubt.is_sure || doubt.path.as_deref().is_some_and(is_over) {
+                return doubt.is_sure;
+            }
+            let files = doubt.files.as_mut();
+            files.is_none_or(|files| {
+                files.retain(|own| !is_over(own));
+                !files.is_empty()
+            })
+        });
+        let is_before = |change: &Change, own: &Path| change.when.order() < since_of(own);
+        let known = self.changes.iter().filter_map(|change| {
+            let own = change.path.as_deref()?;
+            let is_one = is_inside(own, path) && own != path && is_before(change, own);
+            is_one.then(|| own.to_path_buf())
+        });
+        let known: HashSet<PathBuf> = known.collect();
+        let is_from = |change: &Change| {
+            let origin = change.origin.as_ref().map(|origin| &origin.path);
+            origin
+                .zip(from)
+                .is_some_and(|(origin, from)| is_inside(origin, from))
         };
-        let is_before = |change: &Change| change.when.order() < since(change);
-        let before = self.changes.iter().filter(|change| is_before(change));
-        let known = before.filter_map(|change| change.path.as_deref());
-        let known = known.filter(|own| is_inside(own, path) && *own != path);
-        let known: HashSet<PathBuf> = known.map(Path::to_path_buf).collect();
+        let again = from.filter(|_| self.changes.iter().any(is_from));
+        let again = again.map_or_else(HashSet::new, |from| self.still_at(from));
+        let is_again = |change: &Change| {
+            let origin = change.origin.as_ref();
+            origin.is_some_and(|origin| again.contains(&(change.when.order(), origin.path.clone())))
+        };
         // git leaves a file that it does not have.
         let made = &self.made;
         let is_left = |own: &Path| own != path && made.contains(own) && !known.contains(own);
-        let mut unnamed = None;
         for change in &mut self.changes {
-            let own = change.is_about();
-            if own.is_some_and(|own| is_inside(own, path)) {
-                if !own.is_some_and(is_left) {
-                    let held = is_before(change) && change.held_at(since(change));
-                    change.turn(held, when, false);
-                }
-            } else if !is_before(change)
-                && own.is_none_or(|own| is_inside(path, own))
-                && change.is_in(&place)
-            {
-                // It can have changed this file too.
-                unnamed.get_or_insert(change.when);
+            let own = change.is_about().filter(|own| is_inside(own, path));
+            if let Some(own) = own.filter(|own| !is_left(own)) {
+                let held = is_before(change, own) && change.held_at(since_of(own));
+                change.turn(held || is_again(change), when, false);
             }
         }
-        if let Some(from) = unnamed {
+    }
+
+    /// The file or folder at `path` is again as it was at `since`. Until
+    /// `when`, something of which the record does not have the files can have
+    /// changed it.
+    fn doubt_unnamed(&mut self, when: When, path: &Path, since: When) {
+        let place = self.place_at(path);
+        let is_one = |change: &&Change| {
+            let own = change.is_about();
+            let is_around = |own: &Path| is_inside(path, own) && !is_same(own, path);
+            own.is_none_or(is_around) && change.is_in(&place)
+        };
+        let unnamed = self.changes.iter().filter(is_one);
+        let unnamed: Vec<When> = unnamed.map(|change| change.when).collect();
+        let first = |from: At| unnamed.iter().find(|change| change.order() >= from);
+        let since = since.order();
+        let last = self.put_back.get(path);
+        // What was put back then was still there at `since`.
+        let is_kept = |last: &&PutBack| {
+            last.when < since && first(last.when).is_none_or(|first| first.order() > since)
+        };
+        let since = last.filter(is_kept).map_or(since, |last| last.since);
+        let last = last.filter(|last| last.since == since);
+        if let Some(from) = first(last.map_or(since, |last| last.when)) {
             self.doubts.push(Doubt {
                 checkout: Some(place.checkout),
                 path: Some(path.to_path_buf()),
-                from,
+                files: None,
+                from: *from,
                 to: when,
                 is_sure: true,
             });
         }
+        let when = when.order();
+        self.put_back
+            .insert(path.to_path_buf(), PutBack { when, since });
     }
 
     /// What is at `path` can be again as it was at `since`; without that, as
@@ -565,11 +641,16 @@ impl Reader<'_> {
             };
             is_about_it && since.is_none_or(|since| change.when.order() > since.order())
         };
-        let first = self.changes.iter().find(is_since).map(|change| change.when);
-        if let Some(from) = first {
+        let mut since = self.changes.iter().filter(is_since).peekable();
+        if let Some(first) = since.peek() {
+            let from = first.when;
+            // git changes no other files than those that something changed.
+            let files = since.filter(|change| change.restored.is_none());
+            let files = files.map(|change| change.path.clone()).collect();
             self.doubts.push(Doubt {
                 checkout: Some(place.checkout),
                 path: Some(path.to_path_buf()),
+                files,
                 from,
                 to: when,
                 is_sure: false,
@@ -579,32 +660,44 @@ impl Reader<'_> {
 
     /// An edit of the file at `path` that makes the second of the texts
     /// `sides` of the first. Whether it turns another one around, or does one
-    /// again that was turned around.
+    /// again that was undone.
     pub(super) fn turns_around(&mut self, when: When, path: &Path, sides: (u64, u64)) -> bool {
         let (old, new) = sides;
-        let opposite = (new, old);
-        // Paths are slow to compare, and there can be many changes.
-        let is_like_it = |change: &&mut Change| {
-            let is_one = change.sides == Some(sides) || change.sides == Some(opposite);
-            is_one && change.path.as_deref() == Some(path)
+        let doubts = &self.doubts;
+        let undone = |change: &Change| {
+            let mut doubts = doubts.iter();
+            doubts.find_map(|doubt| doubt.can_have_undone(change))
         };
-        let of_file = self.changes.iter_mut().rev().filter(is_like_it);
-        let mut found = of_file.filter_map(|change| match change.sides? {
-            other if other == opposite && !change.is_gone() => Some((change, false)),
-            other if other == sides && change.is_gone() => Some((change, true)),
-            _ => None,
+        let is_file = |own: Option<&Path>| own.is_some_and(|own| is_same(own, path));
+        let mut latest_first = self.changes.iter_mut().rev();
+        let is_turned = latest_first.any(|change| {
+            let is_opposite = change.sides == Some((new, old));
+            let is_one = is_opposite || change.sides == Some(sides);
+            if !is_one || !is_file(change.path.as_deref()) {
+                return false;
+            }
+            match (is_opposite, change.is_gone()) {
+                (true, true) => return false,
+                (true, false) | (false, true) => {}
+                // `git checkout -- a.ts`, and then the same edit works again.
+                (false, false) => match undone(change) {
+                    Some(undone) => change.turn(false, undone, false),
+                    None => return false,
+                },
+            }
+            change.turn(!is_opposite, when, true);
+            true
         });
-        let Some((change, holds)) = found.next() else {
-            return false;
-        };
-        change.turn(holds, when, true);
-        self.restored = self.restored.max(when.end);
-        true
+        if is_turned {
+            self.restored = self.restored.max(when.end);
+        }
+        is_turned
     }
 
     /// Something put the second of `parts` ([`EditedLines::parts`]) in the
     /// place of the first in the file at `path`. When another thing did the
     /// opposite before it, the file can be again as it was: when that was done.
+    /// So it can when another one did the same, and that can have been undone.
     ///
     /// [`EditedLines::parts`]: super::EditedLines::parts
     pub(super) fn may_turn_around(
@@ -614,15 +707,27 @@ impl Reader<'_> {
         parts: Option<(u64, u64)>,
     ) -> Option<When> {
         let (old, new) = parts?;
-        let mut of_file = self.changes.iter().rev();
-        let is_it = |change: &&Change| {
-            change.parts == Some((new, old)) && change.path.as_deref() == Some(path)
+        let is_file = |own: Option<&Path>| own.is_some_and(|own| is_same(own, path));
+        let mut latest_first = self.changes.iter().rev();
+        let undone = |change: &Change| {
+            let mut doubts = self.doubts.iter();
+            doubts.find_map(|doubt| doubt.can_have_undone(change))
         };
-        let change = of_file.find(is_it)?;
-        let from = change.when;
+        let (change, from) = latest_first.find_map(|change| {
+            let is_opposite = change.parts == Some((new, old));
+            let is_one = is_opposite || change.parts == Some((old, new));
+            if !is_one || !is_file(change.path.as_deref()) {
+                return None;
+            }
+            match is_opposite {
+                true => Some((change, change.when)),
+                false => Some((change, undone(change)?)),
+            }
+        })?;
         self.doubts.push(Doubt {
             checkout: change.place.as_ref().map(|place| place.checkout.clone()),
             path: Some(path.to_path_buf()),
+            files: None,
             from,
             to: when,
             is_sure: false,
@@ -638,6 +743,7 @@ impl Reader<'_> {
             self.doubts.push(Doubt {
                 checkout: place.map(|place| place.checkout.clone()),
                 path: None,
+                files: None,
                 from,
                 to: when,
                 is_sure: false,
@@ -679,13 +785,21 @@ impl Work {
     /// and a pass that no other one stands for.
     pub(super) fn settle_undone(mut self) -> Self {
         let undone = (0..self.runs.len()).filter(|at| self.runs[*at].is_on_undone);
-        let (left_out, kept): (Vec<_>, Vec<_>) =
-            undone.partition(|at| self.has_passed_on_work(*at));
+        let (mut left_out, kept): (Vec<_>, Vec<_>) =
+            undone.partition(|at| self.has_passed_on_work(*at) || self.has_passed_elsewhere(*at));
+        let older = (0..self.runs.len()).filter(|at| !self.runs[*at].is_on_undone);
+        let older: Vec<usize> = older.filter(|at| self.has_passed_elsewhere(*at)).collect();
+        for at in &older {
+            self.runs[*at].is_on_older = true;
+        }
+        left_out.extend(older);
         for at in left_out {
             let run = &mut self.runs[at];
             run.is_on_part = true;
             if run.has_tested() {
-                self.tests_elsewhere = self.tests_elsewhere.max(Some(run.command));
+                let ran = run.result.map(|result| (run.command, result));
+                let both = ran.into_iter().chain(self.tests_elsewhere);
+                self.tests_elsewhere = both.max_by_key(|(command, _)| *command);
             }
             self.in_part.insert(run.command);
         }
@@ -706,12 +820,39 @@ impl Work {
             let (first, second) = if other < at { (pass, run) } else { (run, pass) };
             pass.has_passed()
                 && pass.is_on_work()
-                && !self.has_changed_between(first, second)
+                && !self.has_changed_between(Some(first), second)
                 && self.relation(at, &run.scope, other) >= Relation::Maybe
         };
         // The nearest ones first.
         let mut others = (0..at).rev().chain(at + 1..self.runs.len());
         run.result.is_none() || (run.lost_tests.is_none() && others.any(is_one))
+    }
+
+    /// Whether the tests of the run `at`, which failed, had passed in a copy or
+    /// a worktree by then, and what they passed on there came after it: a fix
+    /// is made and tested in a copy, and the tests still fail without it.
+    fn has_passed_elsewhere(&self, at: usize) -> bool {
+        let run = &self.runs[at];
+        let own = run.place.as_ref().map(|place| &place.checkout);
+        let is_one = run.result == Some(RunResult::Failed) && run.lost_tests.is_none();
+        let Some(own) = own.filter(|_| is_one && !run.is_on_part && !run.is_on_other) else {
+            return false;
+        };
+        let has_come = |(when, to): &(At, PathBuf)| *when > run.when.order() && to == own;
+        let mut before = self.runs[..at].iter().rev();
+        before.any(|pass| {
+            let is_it = pass.has_passed() && pass.came.iter().any(has_come);
+            let there = pass.place.as_ref().filter(|_| is_it);
+            there.is_some_and(|there| {
+                let moved = pass.scope.moved(&there.checkout, own);
+                // A worktree can lack what was not committed.
+                let had_all = Some(pass).filter(|pass| pass.copy_of.contains(own));
+                pass.is_on_work()
+                    && moved.rerun_of(&run.scope) == Relation::Covers
+                    && !pass.has_fewer_than(run)
+                    && !self.has_changed_between(had_all, run)
+            })
+        })
     }
 }
 

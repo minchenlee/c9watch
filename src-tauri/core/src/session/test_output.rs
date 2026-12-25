@@ -18,6 +18,7 @@
 use super::review::CheckKind;
 use super::review_rules::pattern;
 use regex::{Regex, RegexSet};
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// The program that prints the summary.
@@ -2271,6 +2272,24 @@ static NODE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:#|ℹ) (tests|pass|fail|cancelled) ([0-9]+)$").expect("a valid pattern")
 });
 
+/// The name in a line of XCTest, and what it says of that test: `Test Case
+/// '-[AppTests testAdd]' passed (0.1 seconds).`
+fn case_of(line: &str) -> Option<(&str, &str)> {
+    line.trim_start()
+        .strip_prefix("Test Case '")?
+        .split_once("' ")
+}
+
+/// The last line that shows each test of XCTest to pass. With `xcodebuild test
+/// -retry-tests-on-failure` that can be after one that shows it to fail.
+fn passed_cases(lines: &[String]) -> HashMap<&str, usize> {
+    let cases = lines.iter().enumerate().filter_map(|(at, line)| {
+        let (test, said) = case_of(line)?;
+        said.starts_with("passed (").then_some((test, at))
+    });
+    cases.collect()
+}
+
 /// The summaries of one runner.
 fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View]) -> Vec<Report> {
     let report = |found: &Found, passed: bool| Report {
@@ -2305,8 +2324,14 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         _ => matches!(f.mark, Mark::Pass | Mark::First),
     };
     let one = |f: &&&Found| f.mark == Mark::OneFail;
-    if out.is_empty() && !own.iter().any(is_whole) {
-        out.extend(own.iter().find(one).map(|f| report(f, false)));
+    let mut failed = own.iter().filter(one).peekable();
+    if out.is_empty() && failed.peek().is_some() && !own.iter().any(is_whole) {
+        let passed = passed_cases(lines);
+        let is_left = |f: &&&Found| {
+            let last = case_of(&lines[f.line]).and_then(|(test, _)| passed.get(test));
+            last.is_none_or(|last| *last < f.line)
+        };
+        out.extend(failed.find(is_left).map(|f| report(f, false)));
     }
     if matches!(runner, R::Vitest | R::Jest) {
         // `Test Files  1 failed` and, below it, `Tests  2 failed` are one

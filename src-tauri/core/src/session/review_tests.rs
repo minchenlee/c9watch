@@ -32,6 +32,10 @@ mod real;
 #[path = "review_words_tests.rs"]
 mod words;
 
+#[cfg(test)]
+#[path = "review_asides_tests.rs"]
+mod asides;
+
 /// The card of a record that an extractor read, with the built-in danger
 /// rules.
 fn card(provider: SessionProvider, raw: RawActivity, home: Option<&Path>) -> SessionReview {
@@ -1754,7 +1758,7 @@ fn a_file_that_changed_on_disk_after_the_tests_is_not_tested() {
     write("src/other.rs", 61);
     write("README.md", 10);
     write("Cargo.lock", 10);
-    let passed = "No flags. The last check passed; the record shows no edit of the project's code.";
+    let passed = "No flags. The last check passed after the last code edit.";
     assert_eq!(says(), passed);
     write("src/other.rs", 30);
     let text = says();

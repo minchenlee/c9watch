@@ -637,9 +637,9 @@ pub enum Tested {
     /// This is the last one, with this result, and it is not known on which of
     /// the changes it ran.
     OnSome(String, RunResult),
-    /// None ran on the work, and this one did somewhere else: in another
-    /// checkout, or on another version of the code.
-    Elsewhere(String),
+    /// None ran on the work, and this one did somewhere else, with this
+    /// result: in another checkout, or on another version of the code.
+    Elsewhere(String, RunResult),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -922,8 +922,11 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         command.unknown_because = outcome.unknown_because.map(str::to_string);
         command.result_line = outcome.line;
     }
+    let left = files.items.iter().zip(&paths);
+    let left = left.filter(|(file, path)| !work.is_dropped(path, file.last_seq));
+    let left: Vec<(&ChangedFile, &PathBuf)> = left.collect();
     let has_changes = work.has_changes()
-        || files.items.iter().zip(&paths).any(|(file, path)| {
+        || left.iter().any(|(file, path)| {
             // Not a note or a report that is kept elsewhere.
             !file.no_test_needed || !(file.outside_project || is_scratch(path, home))
         });
@@ -1119,7 +1122,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     // Said done with nothing that shows a run.
     let unseen = work.unseen().filter(|_| last_run.is_none());
     if last_run.is_none()
-        && files.items.iter().any(|file| !file.no_test_needed)
+        && left.iter().any(|(file, _)| !file.no_test_needed)
         && work.tests_elsewhere.is_none()
         && unseen.is_none()
     {
@@ -1358,8 +1361,8 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             (None, None) => Tested::Unseen(unseen.shown.to_string()),
         },
         (tested, ..) => {
-            let elsewhere = work.tests_elsewhere.filter(|_| has_changes);
-            let elsewhere = elsewhere.map(|run| Tested::Elsewhere(shown(run)));
+            let elsewhere = work.tests_elsewhere;
+            let elsewhere = elsewhere.map(|(run, result)| Tested::Elsewhere(shown(run), result));
             tested.or(elsewhere).unwrap_or_default()
         }
     };
@@ -1369,11 +1372,8 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         (Some(start), Some(end)) => millis_between(start, end),
         _ => None,
     };
-    let has_edits = work.has_edits()
-        || files
-            .items
-            .iter()
-            .any(|file| !file.no_test_needed && !file.outside_project);
+    let is_edited = |file: &ChangedFile| !file.no_test_needed && !file.outside_project;
+    let has_edits = work.has_edits() || left.iter().any(|(file, _)| is_edited(file));
     let passed = last_run.filter(|run| run.outcome.result == RunResult::Passed);
     let facts_row = ReviewNumbers {
         duration_ms,
@@ -1537,9 +1537,13 @@ fn no_flags(facts: &ReviewNumbers) -> String {
                 format!("No flags. The result of a test run ({what}) is not known, and {WHICH} it ran.")
             }
         },
-        Tested::Elsewhere(command) => format!(
-            "No flags. Tests ran only in another folder, or on another version of the code (`{command}`)."
-        ),
+        Tested::Elsewhere(command, result) => {
+            let failed = match result {
+                RunResult::Failed => ", and the last run failed",
+                _ => "",
+            };
+            format!("No flags. Tests ran only in another folder, or on another version of the code{failed} (`{command}`).")
+        }
         Tested::NotKnown { printed, other } => {
             let text = match printed {
                 Some(line) => format!(

@@ -880,16 +880,10 @@ Nothing is open when all of this holds:
 
 - The last test run passed. With no test run, the last check did, and the agent
   did not say that the tests pass.
-- It ran on the work. A run in another checkout (`cd ../base && npm test`), or
-  between `git stash` and `git stash pop`, says how the tests do without the
-  changes, and is left out. One in a copy (`cp -r . /tmp/try`) counts as long as
-  the copy and the work have the same code. Once something was changed in only
-  one of them, to see whether the tests notice it for example, it is left out
-  too. When the files were edited in a git worktree, the runs there count, and
-  those in the repository once `git merge` brought the changes to it. When none
-  ran in the worktree, the command that brought them has to name it or its
-  branch (`git merge login`, `cp ../app-login/src/a.ts src/`), and the run after
-  it has to be about these files, as after an edit.
+- It ran on the work: in the project, or in a worktree, clone or copy that the
+  session worked in (see "Worktrees, clones and copies"). A run in another
+  checkout (`cd ../base && npm test`), or between `git stash` and `git stash
+  pop`, says how the tests do without the changes, and is left out.
 - Every other run passed too, or was followed by one that shows that the same
   tests pass now: the same command, or one that is documented to do more, in the
   same folder, with the same options, versions and variables, and with no fewer
@@ -941,6 +935,43 @@ taken out, or a failing test with another one in its place does not show in its
 sentence (`--changes` shows what the session changed). It knows the test suites
 that the session ran, not what else the project has. And c9watch does not know
 every test tool, script and settings file, so more can be open than it says.
+
+**Worktrees, clones and copies.** An agent makes them to work in them, or to look
+at something or try it, and the record does not say which. For c9watch the
+session worked in one when
+
+- it made a branch by name in a worktree or a clone (`git worktree add ../login
+  -b login`) and changed code there, or
+- it changed code and committed it there, and from a clone or a copy pushed it,
+  or
+- an edit tool changed code in a worktree or a clone next to the project. Where
+  the session changed no code in the project, a copy next to it counts too, and
+  so does a worktree or a clone in a temporary folder.
+
+It did not when it took the checkout away with nothing committed in it, or made
+it to look at a commit (`--detach`, `HEAD~1`) and committed nothing.
+
+The tests have to pass where the session worked. When they fail there, that
+raises a flag as it does in the project. A run in the project does not settle it:
+the project does not have that code. The other way round, a failure that was
+committed in the project stays open there when the work goes on in a worktree and
+the tests pass only in that ("it was not run again in the same folder").
+
+Once the changes are in the project, the tests have to pass there, unless git
+says that it has just what was tested (`Fast-forward`). The command that brings
+them has to name the worktree, its branch, or a patch that was written there:
+`git merge login`, `cp ../login/src/a.ts src/`, `git -C ../login diff | git
+apply`. After `git pull` the record does not show what came, and the card says
+so.
+
+In any other checkout something was only tried. In a copy, for example (`cp -r .
+/tmp/try`), the code is broken to see whether the tests notice it. A run there
+counts for the work as long as both have the same code, and no longer once
+something was changed in only one of them. An install, a code generator and a new
+`.env` make no other code. When something that was tried there comes to the
+project, so do the runs that failed on it. The others raise no flag, and the card
+says that they are not on the work: "The last test run on the work passed, but a
+later one failed in another folder".
 
 **Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
 c9watch reads the whole command, how it ended and what it printed:

@@ -7,6 +7,7 @@
 //! changes it ran, and a subagent whose own record is not there.
 
 use super::super::activity::{ActivityDetail, ActivityEvent, ActivityStatus};
+use super::super::review::is_same;
 use super::super::review_launchers::launched;
 use super::super::review_runners::tool_name;
 use super::super::review_runs::Went;
@@ -16,6 +17,7 @@ use super::super::shell_edits::{on_one_line, shown_words, Act};
 use super::undone::{has_run, has_worked, is_in_background, is_skipped, works};
 use super::{result, Change, Command, Place, Ran, Reader, RunResult, Unit, When, Work};
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 /// Something that can have run tests or a check, and that the card does not
 /// know as such a run.
@@ -33,6 +35,8 @@ pub(super) struct UnseenRun {
     /// What came of it, of a test run that the card knows, when the record does
     /// not show on which of the changes it ran.
     result: Option<RunResult>,
+    /// It says something only about what ran in this checkout.
+    only_in: Option<PathBuf>,
 }
 
 /// The last thing that can have run the tests of the work.
@@ -100,6 +104,7 @@ impl Reader<'_> {
                 has_worked: None,
                 can_have_failed: false,
                 result: None,
+                only_in: None,
             });
         }
         let runs = command.outcome.as_ref().map(|outcome| &outcome.runs);
@@ -187,6 +192,7 @@ impl Reader<'_> {
                 has_worked,
                 can_have_failed,
                 result: None,
+                only_in: None,
             });
         }
     }
@@ -211,6 +217,7 @@ impl Reader<'_> {
             has_worked: has_failed.then_some(false),
             can_have_failed: has_failed,
             result: None,
+            only_in: None,
         });
     }
 
@@ -232,24 +239,17 @@ impl Reader<'_> {
                 has_worked: None,
                 can_have_failed: false,
                 result: None,
+                only_in: None,
             });
         }
     }
 }
 
 impl UnseenRun {
-    /// Whether it can have done what `run` did, or, for a check, some of it.
-    fn can_be(&self, is_test: bool) -> bool {
-        !is_test || self.can == Can::Test
-    }
-}
-
-impl Work {
-    /// Adds the runs of which the record does not show on which of the changes
-    /// they ran.
-    pub(super) fn with_doubtful_runs(mut self) -> Self {
-        let is_doubtful = |run: &&Ran| run.result.is_some() && run.is_on_part && !run.is_on_undone;
-        let doubtful = self.runs.iter().filter(is_doubtful).map(|run| UnseenRun {
+    /// `run`, which the card knows, when it is not known on which of the
+    /// changes it ran.
+    fn of(run: &Ran) -> Self {
+        Self {
             when: run.when,
             // A check says no more about the tests than a build does.
             can: if run.is_test() { Can::Test } else { Can::Build },
@@ -262,8 +262,38 @@ impl Work {
             },
             can_have_failed: false,
             result: run.result,
-        });
-        self.unseen.extend(doubtful);
+            only_in: None,
+        }
+    }
+
+    /// `run`, in a copy of the work in `checkout` that can have other code.
+    pub(super) fn on_a_copy(run: &Ran, checkout: &Path) -> Self {
+        Self {
+            only_in: Some(checkout.to_path_buf()),
+            ..Self::of(run)
+        }
+    }
+
+    /// Whether it can have done what `run` did, or, for a check, some of it.
+    fn can_be(&self, is_test: bool) -> bool {
+        !is_test || self.can == Can::Test
+    }
+
+    /// Whether it says something about what ran at `place`. `None`: about the
+    /// work.
+    fn is_about(&self, place: Option<&Place>) -> bool {
+        let own = self.only_in.as_ref();
+        own.is_none_or(|own| place.is_some_and(|place| is_same(&place.checkout, own)))
+    }
+}
+
+impl Work {
+    /// Adds the runs of which the record does not show on which of the changes
+    /// they ran.
+    pub(super) fn with_doubtful_runs(mut self) -> Self {
+        let is_doubtful = |run: &&Ran| run.result.is_some() && run.is_on_part && !run.is_on_undone;
+        let doubtful = self.runs.iter().filter(is_doubtful);
+        self.unseen.extend(doubtful.map(UnseenRun::of));
         self.unseen.sort_by_key(|unseen| unseen.when.order());
         self
     }
@@ -274,6 +304,7 @@ impl Work {
         let mut latest_first = self.unseen.iter().rev();
         latest_first.find(|unseen| {
             unseen.can_be(run.is_test())
+                && unseen.is_about(run.place.as_ref())
                 && unseen.has_worked != Some(false)
                 && unseen.when.order().0 != run.when.order().0
                 && unseen.when.follows(run.when) != Some(false)
@@ -305,9 +336,10 @@ impl Work {
 
     /// The last thing that can have tested, or checked, what was done `when`.
     pub(super) fn can_have_tested(&self, when: When, is_test: bool) -> Option<&str> {
-        let mut latest_first = self.unseen.iter().rev();
+        let latest_first = self.unseen.iter().rev();
         let tested = latest_first
-            .find(|unseen| unseen.can_be(is_test) && unseen.when.follows(when) != Some(false));
+            .filter(|unseen| unseen.can_be(is_test) && unseen.is_about(None))
+            .find(|unseen| unseen.when.follows(when) != Some(false));
         tested.map(|unseen| unseen.shown.as_str())
     }
 
@@ -315,7 +347,8 @@ impl Work {
     /// that is known to be of the work.
     pub fn unseen(&self) -> Option<Unseen<'_>> {
         let mut latest_first = self.unseen.iter().rev();
-        let unseen = latest_first.find(|unseen| unseen.can >= Can::Check)?;
+        let is_one = |unseen: &&UnseenRun| unseen.can >= Can::Check && unseen.is_about(None);
+        let unseen = latest_first.find(is_one)?;
         Some(Unseen {
             shown: &unseen.shown,
             result: unseen.result,
