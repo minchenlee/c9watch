@@ -11,17 +11,21 @@
 //! session's own folder. A git submodule belongs to the repository around
 //! it.
 
-use super::review::{absolute_path, git_root, real_path};
+use super::review::{absolute_path, git_root, is_inside, is_same, real_path};
 use super::review_scope::Usual;
+use super::review_work::is_made_by_a_build;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 pub(super) struct Places {
     /// The checkout of the session's folder.
     here: PathBuf,
     /// The worktrees and clones that the session made.
     made: Vec<PathBuf>,
+    /// The other folders that it copied the work to, or a part of it.
+    copied: Vec<PathBuf>,
     home: Option<PathBuf>,
     /// What was looked up already.
     known: RefCell<HashMap<PathBuf, Place>>,
@@ -63,6 +67,7 @@ impl Places {
         Self {
             here: innermost(around).unwrap_or(project),
             made,
+            copied: Vec::new(),
             home: home.map(real_path),
             known: RefCell::default(),
             manifests: RefCell::default(),
@@ -76,6 +81,37 @@ impl Places {
     /// The checkout of the session's folder.
     pub fn here(&self) -> &Path {
         &self.here
+    }
+
+    /// `cp -r files to`, of the work or a part of it: what is there then is a
+    /// checkout of its own, like `/tmp/try/1` and `/tmp/try/2`.
+    pub fn add_copy(&mut self, files: &[PathBuf], to: &Path) {
+        let inner = |file: &PathBuf| {
+            let inner = file.strip_prefix(&self.here).ok()?;
+            let is_whole = inner.as_os_str().is_empty();
+            let is_file = file.extension().is_some() || is_made_by_a_build(file, &self.here);
+            (is_whole || !is_file).then(|| inner.to_path_buf())
+        };
+        let mut inner = files.iter().filter_map(inner);
+        let Some(inner) = inner.next() else {
+            return;
+        };
+        // `cp -r src /tmp/try/src`
+        let up = match to.ends_with(&inner) {
+            true => inner.components().count(),
+            false => 0,
+        };
+        let copy = to.ancestors().nth(up).unwrap_or(to);
+        let is_known = {
+            let mut known = self.made.iter().chain(&self.copied).chain([&self.here]);
+            known.any(|known| is_inside(copy, known))
+        };
+        let is_around = is_inside(&self.here, copy) || self.home.as_deref() == Some(copy);
+        if !is_known && !is_around {
+            let around = repository(copy).filter(|around| around != copy);
+            self.copied
+                .extend(around.is_none().then(|| copy.to_path_buf()));
+        }
     }
 
     pub fn look_up(&self, folder: &Path) -> Place {
@@ -179,9 +215,9 @@ impl Places {
     }
 
     fn checkout(&self, folder: &Path) -> PathBuf {
-        let known = self.made.iter().chain([&self.here]);
+        let known = self.made.iter().chain(&self.copied).chain([&self.here]);
         let around = known
-            .filter(|checkout| folder.starts_with(checkout))
+            .filter(|checkout| is_inside(folder, checkout))
             .cloned()
             .chain(worktree_by_name(folder))
             .chain(repository(folder));
@@ -206,10 +242,38 @@ impl Places {
         top.unwrap_or(folder).to_path_buf()
     }
 
+    /// `path` as a sentence names it: from the folder of the session's
+    /// checkout when it is in there, and else in full.
+    pub fn name_of(&self, path: &Path) -> String {
+        let home = self.home.as_deref();
+        let at_home = || home.and_then(|home| path.strip_prefix(home).ok());
+        match path.strip_prefix(&self.here) {
+            Ok(inner) => inner.display().to_string(),
+            Err(_) => match at_home() {
+                Some(inner) => format!("~/{}", inner.display()),
+                None => path.display().to_string(),
+            },
+        }
+    }
+
     /// Whether `checkout` is a repository or a worktree, as far as the disk
     /// and its name tell.
     pub fn is_repository(&self, checkout: &Path) -> bool {
         checkout.join(".git").exists() || worktree_by_name(checkout).as_deref() == Some(checkout)
+    }
+
+    /// `checkout`, unless that is the user's home folder and no project.
+    pub fn project<'a>(&self, checkout: &'a Path) -> Option<&'a Path> {
+        let is_home = self.home.as_deref() == Some(checkout);
+        let is_one = !is_home || self.here == checkout || self.is_repository(checkout);
+        is_one.then_some(checkout)
+    }
+
+    /// Whether `checkout` is a folder that is there, and no project as far as
+    /// the disk tells: `~/bin`.
+    pub fn is_loose(&self, checkout: &Path) -> bool {
+        let is_one = self.here == checkout || self.is_copy(checkout);
+        !is_one && !self.is_repository(checkout) && checkout.exists()
     }
 
     /// Whether nothing tells what was in `checkout`: it is gone, and was not
@@ -238,10 +302,37 @@ impl Places {
         !is_checkout
     }
 
+    /// The folders that the session copied the work to, or a part of it.
+    pub fn copies(&self) -> impl Iterator<Item = &Path> {
+        self.copied.iter().map(PathBuf::as_path)
+    }
+
+    pub fn is_copy(&self, checkout: &Path) -> bool {
+        self.copies().any(|copy| is_same(copy, checkout))
+    }
+
+    /// Whether the folder at `path` is a checkout of its own.
+    pub fn is_checkout(&self, path: &Path) -> bool {
+        let is_repository = || path.extension().is_none() && self.is_repository(path);
+        self.here == path || self.is_copy(path) || self.is_made(path) || is_repository()
+    }
+
+    /// Whether what is copied to `checkout` is only a copy: it is a temporary
+    /// folder, and no worktree or clone that the session made there.
+    pub fn is_for_copies(&self, checkout: &Path) -> bool {
+        self.is_for_trying(checkout) && !self.is_made(checkout)
+    }
+
     /// Whether `checkout` is there to try something in: the session made it,
     /// or it is in a temporary folder.
     pub fn is_for_trying(&self, checkout: &Path) -> bool {
-        self.here != checkout && (self.is_made(checkout) || temporary(checkout).is_some())
+        let is_one =
+            || self.is_made(checkout) || self.is_temporary(checkout) || self.is_copy(checkout);
+        self.here != checkout && is_one()
+    }
+
+    pub fn is_temporary(&self, checkout: &Path) -> bool {
+        temporary(checkout).is_some()
     }
 }
 
@@ -304,22 +395,22 @@ fn in_checkout_around(folder: &Path) -> Option<PathBuf> {
 /// The folder in a temporary folder that `folder` is in, or the temporary
 /// folder itself.
 fn temporary(folder: &Path) -> Option<PathBuf> {
-    let own = std::env::temp_dir();
-    let own = [real_path(&own), own];
-    let own = own.iter().filter(|temp| temp.as_os_str().len() > 1);
-    let known = [
-        "/tmp",
-        "/private/tmp",
-        "/var/tmp",
-        "/private/var/tmp",
-        "/var/folders",
-        "/private/var/folders",
-    ]
-    .map(Path::new);
-    let temp = own
-        .map(PathBuf::as_path)
-        .chain(known)
-        .find(|temp| folder.starts_with(temp))?;
+    // Asked for each change.
+    static FOLDERS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+        let own = std::env::temp_dir();
+        let own = [real_path(&own), own].into_iter();
+        let own = own.filter(|temp| temp.as_os_str().len() > 1);
+        let known = [
+            "/tmp",
+            "/private/tmp",
+            "/var/tmp",
+            "/private/var/tmp",
+            "/var/folders",
+            "/private/var/folders",
+        ];
+        own.chain(known.map(PathBuf::from)).collect()
+    });
+    let temp = FOLDERS.iter().find(|temp| is_inside(folder, temp))?;
     let inner = folder.strip_prefix(temp).ok()?.components().next();
     Some(inner.map_or_else(|| temp.to_path_buf(), |inner| temp.join(inner)))
 }
@@ -424,6 +515,45 @@ mod tests {
         // One in a worktree that is gone by now.
         let gone = Path::new("/work/app/.claude/worktrees/fix");
         assert_eq!(Places::new(Some(gone), None, Vec::new()).here(), gone);
+    }
+
+    /// `cp -r files to`
+    #[test]
+    fn where_a_copy_of_the_work_is() {
+        for (files, to, expected) in [
+            ("/work/app", "/work/try", Some("/work/try")),
+            ("/work/app/src", "/work/try", Some("/work/try")),
+            ("/work/app/src", "/work/try/src", Some("/work/try")),
+            (
+                "/work/app/libs/web",
+                "/work/try/libs/web",
+                Some("/work/try"),
+            ),
+            ("/work/app/libs/web", "/work/try/web", Some("/work/try/web")),
+            // A file, or what a build made.
+            ("/work/app/src/a.ts", "/work/try", None),
+            ("/work/app/dist", "/work/try", None),
+            // Nothing of the project.
+            ("/work/lib/src", "/work/try", None),
+            // In a checkout, or around one.
+            ("/work/app/src", "/work/app/old", None),
+            ("/work/app/src", "/work/base/src", None),
+            ("/work/app", "/work", None),
+            ("/work/app", "/Users/me", None),
+        ] {
+            let made = vec![PathBuf::from("/work/base")];
+            let home = Some(Path::new("/Users/me"));
+            let mut places = Places::new(Some(Path::new("/work/app")), home, made);
+            places.add_copy(&[PathBuf::from(files)], Path::new(to));
+            let copy = places.copies().next();
+            assert_eq!(copy, expected.map(Path::new), "{files} {to}");
+            if let Some(copy) = expected.map(Path::new) {
+                let inner = places.look_up(&copy.join("src")).checkout;
+                assert_eq!(inner, copy);
+                assert!(places.is_checkout(copy) && places.is_for_trying(copy));
+                assert!(!places.is_checkout(&copy.join("src")));
+            }
+        }
     }
 
     #[test]

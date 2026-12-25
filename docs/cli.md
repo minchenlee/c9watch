@@ -860,17 +860,36 @@ Without a flag the verdict is `clear`, and its sentence says what the record
 shows of the last test run or, with no test run, of the last check: "The last
 test run passed after the last code edit", or what is open, as in "The last test
 run passed, but `python3 scripts/gen.py` ran after it and may have changed
-files". Nothing is open when all of this holds:
+files". Its words are to be taken literally:
+
+- A file *was edited* when an edit tool changed it. A command only *may have
+  changed* files, be it `sed -i`, `git merge` or a script, and not when it says
+  itself that it changed nothing (`Already up to date.`).
+- *The last test run* is the last one on the work, as far as the record shows
+  (see below). The card calls it "the last test run on the work" where a later
+  one that was not could be meant. When none is known to have been on the work,
+  "tests ran only in another folder, or on another version of the code", or a
+  test run passed, "but the record does not show on which changes". When it
+  failed, and something after it can have run the tests again, the card names
+  that.
+- *The last code edit* leaves out files that need no run (see below).
+- *The record shows only* selected tests, the tests of one package or tests in
+  another language, when the commands and what they printed show no others.
+
+Nothing is open when all of this holds:
 
 - The last test run passed. With no test run, the last check did, and the agent
   did not say that the tests pass.
 - It ran on the work. A run in another checkout (`cd ../base && npm test`), or
   between `git stash` and `git stash pop`, says how the tests do without the
-  changes, and is left out. When the files were edited in a git worktree, the
-  runs there count, and those in the repository once `git merge` brought the
-  changes to it. When none ran in the worktree, the command that brought them
-  has to name it or its branch (`git merge login`, `cp ../app-login/src/a.ts
-  src/`), and the run after it has to be about these files, as after an edit.
+  changes, and is left out. One in a copy (`cp -r . /tmp/try`) counts as long as
+  the copy and the work have the same code. Once something was changed in only
+  one of them, to see whether the tests notice it for example, it is left out
+  too. When the files were edited in a git worktree, the runs there count, and
+  those in the repository once `git merge` brought the changes to it. When none
+  ran in the worktree, the command that brought them has to name it or its
+  branch (`git merge login`, `cp ../app-login/src/a.ts src/`), and the run after
+  it has to be about these files, as after an edit.
 - Every other run passed too, or was followed by one that shows that the same
   tests pass now: the same command, or one that is documented to do more, in the
   same folder, with the same options, versions and variables, and with no fewer
@@ -886,8 +905,9 @@ files". Nothing is open when all of this holds:
   package of the workspace. `pytest tests` is not enough for a file in `api/`
   when there is `api/tests/` too. What `make test` or `npm test` ran shows in its
   output: when that has the summary of pytest alone, it says nothing about a
-  `.ts` file. Docs, pictures, temporary files and settings of something else
-  (`~/.zshrc`, `.vscode/`, `.github/workflows/`) need no run.
+  `.ts` file. Docs, pictures, temporary files, copies to try something in,
+  settings of something else (`~/.zshrc`, `.vscode/`, `.github/workflows/`) and
+  scripts of the user that are in no project (`~/bin/backup.py`) need no run.
 - A run that names no tests is one of all of them, where its tool looks: `rspec`
   in `spec/`, and pytest by the `testpaths`, `--ignore` and `--deselect` in the
   settings of the project. The settings of other tools are not read. When it ran
@@ -928,10 +948,12 @@ c9watch reads the whole command, how it ended and what it printed:
 - The exit status of `npm test` is that of the tests. The exit status of
   `npm test | tail -20` is that of `tail`, so there the summary the runner
   printed decides (`Tests: 1 failed, 41 passed`). `resultLine` is that line.
-- One line that says a test failed is enough for `failed`. `passed` needs the
-  summary of the whole run, and nothing cut away that could say otherwise: of a
-  command that runs several suites (a loop, `make test`, `npm test
-  --workspaces`), that of each.
+- One line of the run that says a test failed is enough for `failed`. When the
+  exit status says that the tests passed, a line that another command printed
+  (`npm test && cat old.log`) is not one of the run. `passed` needs the summary
+  of the whole run, and nothing cut away that could say otherwise: of a command
+  that runs several suites (a loop, `make test`, `npm test --workspaces`), that
+  of each.
 - A run in the background counts once its end is in the record.
 - Where neither says it, the result is `unknown` and `unknownBecause` says why
   (`piped`, `followed by ||`, `followed by another command`, `in the
@@ -987,7 +1009,7 @@ that the tests pass:
 | `narrowerRerun` | `medium` | After a test run (or, with no test run, a check) failed, only a narrower run of it passed: the same command for fewer tests, by their names or by an option (`npm test` failed, `npm test src/a.test.ts` passed; `cargo test` failed, `cargo test --lib` passed). |
 | `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Not counted: files that need no test run (docs, pictures, settings... see above), and an edit that was taken back since, or can have been (`git checkout -- src/app.ts`, `git stash`). |
 | `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. |
-| `testsChanged` | `medium` | An edit skips or disables a test that was there, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...), or all others (`it.only(`). Or, while tests were failing, an edit took at least 5 more lines from a test file than it added, or a command deleted one (`rm`, `git rm`, or `mv` to a name that is no test) or emptied it; the flag then has a `command`. Test files that the session made, or that it put back, do not count, and neither do tests that it moved to another file. |
+| `testsChanged` | `medium` | An edit skips or disables a test that was there, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...), or all others (`it.only(`). Or, while tests were failing, an edit took at least 5 more lines from a test file than it added, or a command deleted one (`rm`, `git rm`, or `mv` to a name that is no test) or emptied it; the flag then has a `command`. Not counted: test files that the session made, tests that it moved to another file, and what was taken back since, or can have been (`git checkout -- test/a.test.ts`, `git stash`). |
 | `historyRewrite` | `medium` | A push that rewrites or deletes `main` or `master` on the remote (`--force`, `--force-with-lease`, `+ref`, `--delete`) and did not fail. |
 | `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`, or `git commit -n`. |
 | `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`, and all of `~/.ssh` at once (`tar`, `cp -r`, `scp -r`). Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Not counted: words of a command that are no file (`grep event.key`, a message, `node -e '…'`), a list of files (`ls`, `find`, a search tool), names without values (`cut -d= -f1 .env`, `grep -c`, `wc -l`), a search for a name that no secret has (`grep PORT .env`), files that a command leaves out (`tar --exclude=.env`), reading a public key (`~/.ssh/id_ed25519.pub`), and a file that was not there. One flag per rule, listing every path. |
@@ -1037,7 +1059,9 @@ A file that cannot be read leaves the built-in rules in force.
 A command is a test run or a check by its words: `npm test`, `cargo test`,
 `pytest`, `go test`, `vitest`, `./scripts/run-tests.sh`... are tests; `cargo
 check`/`clippy`/`build`, `tsc`, `npm run check`/`lint`/`build`, `ruff`,
-`eslint`... are checks. The command is read as a shell does: several lines,
+`eslint`... are checks. A script or target that is named after a check
+(`./check.sh`, `npm run verify`) is a test run when it printed the summary of a
+test tool. The command is read as a shell does: several lines,
 comments, `&&` and pipes, `$(…)`, loops, options before the subcommand (`pnpm
 -C web test`, `cargo +nightly test`), wrappers (`npx`, `timeout 300`, `uv run`)
 and `bash -c '…'`. Quoted text and heredoc bodies (a commit message) are not
@@ -1062,8 +1086,9 @@ fine.
 `deleted`, and `unrecorded`), `commands` (`count`, `failed`, `items` with
 `subagent`, `status`, `exitCode`, `check`, `result`, `unknownBecause`,
 `resultLine`, `laterPassed`, `risk`, `danger`), `facts` (`durationMs`,
-`activeMs`, `waits`, `waitMs`, `cost`, `subagents`, `lastTest`, `lastCheck` with
-`subagent`, `result`, `resultLine` and `editedAfter`) and `reviewedAt`.
+`activeMs`, `waits`, `waitMs`, `cost`, `subagents`, `lastTest` and `lastCheck`
+with `subagent`, `result`, `resultLine` and `editedAfter`, and `testsElsewhere`
+when tests ran, but none that is known to have run on the work) and `reviewedAt`.
 
 `files` counts the edits that the agent and its Claude Code subagents made with
 their edit tools. Files changed by shell commands, by Codex subagents or by

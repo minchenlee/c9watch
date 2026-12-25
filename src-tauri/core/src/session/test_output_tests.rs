@@ -55,6 +55,7 @@ fn run(runner: Runner, view: View) -> Run {
         strict: false,
         words: Vec::new(),
         folders: Vec::new(),
+        others: (false, false),
     }
 }
 
@@ -907,6 +908,9 @@ fn the_last_words_of_a_script_can_say_that_it_failed() {
         "all passed: menu\n3 checks failed",
         "FAILED",
         "2 of 9 specs failed",
+        "2 failed",
+        "1 failed, 4 passed",
+        "2 failing, 1 skipped",
     ] {
         assert!(ends_with_failure(text), "{text}");
     }
@@ -920,6 +924,8 @@ fn the_last_words_of_a_script_can_say_that_it_failed() {
         // Not tests.
         "3 of 10 uploads failed, retrying\ndone",
         "3 of 10 uploads failed",
+        "3 failed, 9 done",
+        "1 failed, retrying\ndone",
         "FAIL menu\n\u{2714} menu, after a retry",
         "wrote docs/failed-tests.md",
         "The upload failed last week.",

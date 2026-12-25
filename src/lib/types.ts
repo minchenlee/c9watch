@@ -830,6 +830,9 @@ export interface SessionReview {
     subagents: number;
     lastTest?: ReviewLastRun;
     lastCheck?: ReviewLastRun;
+    /** Tests ran, and none that is known to have run on the work: in another
+     *  checkout, or on another version of the code. No `lastTest` then. */
+    testsElsewhere?: true;
   };
   reviewedAt?: string;
   /** In the queue: the tree of related sessions it shares with another

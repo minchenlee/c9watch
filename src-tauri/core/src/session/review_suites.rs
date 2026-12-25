@@ -10,7 +10,7 @@
 use super::super::review_runners::name_parts;
 use super::super::review_scope::{Scope, TestSet};
 use super::super::test_output::Runner;
-use super::{extension, Change, Gap, Index, Manifest, Part, Ran, When, Work};
+use super::{extension, Change, Gap, Index, Manifest, Part, Ran, Since, When, Work};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -275,17 +275,22 @@ impl Work {
         runs.next()
     }
 
-    /// Why the runs that passed after `when`, when `what` was done, are not
-    /// all that `change` asks for. `run`: see [`Self::not_run_again`].
+    /// Why the runs that passed after `since` are not all that `change` asks
+    /// for. `run`: see [`Self::not_run_again`].
     pub(super) fn why_not_enough(
         &self,
         run: &Ran,
-        (change, when, what): (&Change, When, &str),
+        (change, since): (&Change, Since),
         index: &Index,
     ) -> String {
-        if !when.is_after(run.when) {
+        let when = since.when;
+        let since = match when.is_after(run.when) {
+            true => Some(since),
+            false => self.changed_since(change, run),
+        };
+        let Some(since) = since else {
             return format!("`{}` did not run on the code as it is now", run.shown);
-        }
+        };
         let own = tools(run);
         let is_after_all = index.after_all(change, when);
         let is_alike = |pass: &Ran| {
@@ -295,7 +300,9 @@ impl Work {
         };
         let is_other_way = index.passes_for(change).any(is_alike);
         let way = if is_other_way { " in the same way" } else { "" };
-        format!("`{}` did not run again{way} after {what}", run.shown)
+        let on = self.on_the_work(since.when, run.is_test());
+        let what = since.text(&self.places);
+        format!("`{}` did not run again{way}{on} after {what}", run.shown)
     }
 
     /// Whether the tests of `run`, whose suite is about `change`, can depend

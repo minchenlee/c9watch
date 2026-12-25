@@ -9,10 +9,11 @@
 
 use super::review::{git_root, without_dots};
 use super::review_danger::Access;
+use super::review_deletes::is_temporary;
 use super::review_launchers::{launch, leaves_set};
 use super::review_options::Meaning;
 use super::shell::{is_assignment, program_name, Group, ProgramAt, RedirectKind, Segment};
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -518,7 +519,7 @@ impl Names<'_> {
     }
 
     /// `text` with the values of what it names; `None` when one of them is
-    /// not known.
+    /// not known, but for a name in a temporary folder: `/tmp/try-$$`.
     fn expand(&self, text: &str, here: Option<&Path>) -> Option<String> {
         self.expand_in(text, here, &[])
     }
@@ -533,12 +534,14 @@ impl Names<'_> {
         static NAME: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
                 r"(?x)
-                \$\{? (?<name>[A-Za-z_][A-Za-z_0-9]*) \}?
+                \$(?<name>[A-Za-z_][A-Za-z_0-9]*)
+                | \$\{(?<braced>[A-Za-z_][A-Za-z_0-9]*)(?::?-[^{}]*)?\}
                 | (?:\$\(|`)\s* (?:
                     (?<here>pwd(?:\ -P)?)
                     | (?<top>git\ rev-parse\ --show-toplevel)
                     | (?<temp>mktemp\ (?:-d|--directory)[^)`]*)
-                )\s*(?:2>\s*/dev/null\s*)?(?:\)|`)",
+                )\s*(?:2>\s*/dev/null\s*)?(?:\)|`)
+                | (?<open>\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$[$!?\#@*0-9])",
             )
             .expect("a valid pattern")
         });
@@ -546,23 +549,35 @@ impl Names<'_> {
             return Some(text.to_string());
         }
         let path = |path: Option<&Path>| Some(path?.to_string_lossy().into_owned());
+        let value = |found: &Captures| {
+            let name = found.name("name").or(found.name("braced"));
+            match name.map(|name| name.as_str()) {
+                Some("PWD") => path(here),
+                Some("HOME") => path(self.home),
+                Some(name) if each.iter().any(|(of, _)| of == name) => one_of(name, each),
+                Some("TMPDIR") if !self.values.contains_key("TMPDIR") => Some("/tmp".to_string()),
+                Some(name) => self.values.get(name)?.clone(),
+                None if found.name("here").is_some() => path(here),
+                // Its name is random, and it holds no project.
+                None if found.name("temp").is_some() => Some("/tmp/mktemp-d".to_string()),
+                None if found.name("top").is_some() => {
+                    path(git_root(here?).as_deref().or(self.start))
+                }
+                None => None,
+            }
+        };
         let mut out = String::new();
         let mut from = 0;
         for found in NAME.captures_iter(text) {
             let whole = found.get(0)?;
             out.push_str(&text[from..whole.start()]);
             from = whole.end();
-            out.push_str(&match found.name("name").map(|name| name.as_str()) {
-                Some("PWD") => path(here)?,
-                Some("HOME") => path(self.home)?,
-                Some(name) if each.iter().any(|(of, _)| of == name) => one_of(name, each)?,
-                Some("TMPDIR") if !self.values.contains_key("TMPDIR") => "/tmp".to_string(),
-                Some(name) => self.values.get(name)?.clone()?,
-                None if found.name("here").is_some() => path(here)?,
-                // Its name is random, and it holds no project.
-                None if found.name("temp").is_some() => "/tmp/mktemp-d".to_string(),
-                None => path(git_root(here?).as_deref().or(self.start))?,
-            });
+            // Only the name of what is there is not known.
+            let is_name = || is_temporary(Path::new(&format!("{out}_")));
+            let as_name = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+            let named = || Some(whole.as_str().chars().map(as_name).collect());
+            let value = value(&found).or_else(|| is_name().then(named).flatten())?;
+            out.push_str(&value);
         }
         out.push_str(&text[from..]);
         (!out.contains(['$', '`'])).then_some(out)
@@ -817,6 +832,21 @@ mod tests {
         assert_eq!(top.last().unwrap(), "/p");
         let temp = folders_of("d=$(mktemp -d)\ncd $d\nls");
         assert_eq!(temp.last().unwrap(), "/tmp/mktemp-d");
+        for (cd, expected) in [
+            ("cd ${TMPDIR:-/tmp}/a", "/tmp/a"),
+            ("d=/x; cd ${d:-/y}/a", "/x/a"),
+            ("cd ${NONE:-/y}/a", "?"),
+            // It is a name in there, whichever.
+            ("cd /tmp/a-$$/b", "/tmp/a-__/b"),
+            ("d=$TMPDIR/$RANDOM; cd \"$d\"", "/tmp/_RANDOM"),
+            ("cd /tmp/$(date +%s)", "/tmp/__date___s_"),
+            ("cd /tmp$NONE", "?"),
+            ("cd /tmp/$(basename $(pwd))", "?"),
+            ("cd /x/$$", "?"),
+        ] {
+            let folders = folders_of(&format!("{cd}\nls"));
+            assert_eq!(folders.last().unwrap(), expected, "{cd}");
+        }
         assert_eq!(folders_of("cd packages/*\nls"), ["/p", "?"]);
     }
 

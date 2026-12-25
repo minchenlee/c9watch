@@ -420,6 +420,25 @@ pub(super) fn starts_others(segment: &Segment) -> bool {
     CONTAINERS.contains(&name.as_str()) || !is_known_program(&name)
 }
 
+/// Whether a part of a command, which is no known run, can print lines about
+/// tests: it shows a file or what git has, or see [`starts_others`].
+pub(super) fn can_speak_of_tests(segment: &Segment) -> bool {
+    const READERS: &[&str] = &[
+        "awk", "bat", "cat", "curl", "diff", "egrep", "gh", "grep", "head", "jq", "less", "more",
+        "rg", "sed", "tac", "tail",
+    ];
+    let Some((program, args)) = segment.words.split_first() else {
+        return false;
+    };
+    let name = tool_name(program);
+    if name == "git" {
+        let command = args.get(skip_options(args, 0, GIT_OPTIONS));
+        let shows = ["blame", "diff", "grep", "log", "show"];
+        return command.is_some_and(|command| shows.contains(&command.as_str()));
+    }
+    READERS.contains(&name.as_str()) || starts_others(segment)
+}
+
 /// Whether a part of a command starts a script or a program of the project by
 /// its file (`node tools/report.mjs`, `./run.sh`), or a script of
 /// `package.json`. It can have checks of its own, whatever it is called. A tool

@@ -25,7 +25,8 @@
 //! and its sentence says what the record shows of the last run: that it
 //! passed after the last code edit, or what is open
 //! ([`super::review_work`]), as when a script ran after it that can have
-//! changed files.
+//! changed files. That a command changed a file it does not say: only an edit
+//! tool shows that. When a later run is left out, it says "on the work".
 //!
 //! # Flags
 //!
@@ -127,6 +128,7 @@ use super::review_shown::ShownChanges;
 use super::review_subagents::{Record, SubagentActivity};
 use super::review_work::{self, Unit, Work};
 use super::sanitize::truncate_chars;
+use super::shell_edits::on_one_line;
 use super::source::SessionProvider;
 use crate::state_file;
 use serde::{Deserialize, Serialize};
@@ -151,9 +153,6 @@ const QUEUE_LOOKBACK_MS: i64 = 12 * 60 * 60 * 1000;
 
 /// At most this many sessions are listed, newest first.
 const QUEUE_MAX_SESSIONS: usize = 40;
-
-/// The verdict shows a command with this many characters.
-const SHOWN_COMMAND_CHARS: usize = 60;
 
 /// At most this many History rows are read to find them.
 const QUEUE_MAX_READ: usize = 120;
@@ -567,10 +566,20 @@ pub struct ReviewNumbers {
     pub last_test: Option<LastRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<LastRun>,
+    /// Tests ran, and none that is known to have run on the work: in another
+    /// checkout, or on another version of the code. There is no `last_test`
+    /// then.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tests_elsewhere: bool,
     /// What the card's sentence says of the last run.
     #[serde(skip)]
     pub tested: Tested,
-    /// Whether the record shows a change of the project's files.
+    /// What came of the last one after it that did not run on the work: in
+    /// another checkout, or on another version of the code. `None`: there is
+    /// none.
+    #[serde(skip)]
+    pub followed_by: Option<RunResult>,
+    /// Whether the record shows an edit of the project's code.
     #[serde(skip)]
     pub changes: Changes,
     /// What its commands show of the files that they changed.
@@ -582,15 +591,17 @@ pub struct ReviewNumbers {
     pub child_sessions: Vec<String>,
 }
 
-/// Whether the record shows that the session changed files of the project.
+/// Whether the record shows that the session edited code of the project.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Changes {
-    /// It shows none, as of a session that reviews code.
+    /// It shows no edit, as of a session that reviews code.
     #[default]
     None,
-    /// It shows none, and this command can have changed some.
+    /// It shows none, and this command can have changed some. When the last run
+    /// passed, it came after that.
     Possible(String),
+    /// An edit tool did.
     Shown,
 }
 
@@ -608,14 +619,24 @@ pub enum Tested {
     /// It passed, and this is open, to be read after "The last test run
     /// passed, but".
     Not(String),
-    /// Its result is not known, and this is known of another one, to be read
-    /// after "The result of the last test run is not known;".
-    NotKnown(String),
-    /// None is known, or the last one failed, and this, which came after it,
-    /// may have been one.
+    /// Its result is not known.
+    NotKnown {
+        /// A line that it printed, when the record leaves open how it ended.
+        printed: Option<String>,
+        /// What is known of another one, to be read after "The result of the
+        /// last test run is not known;".
+        other: Option<String>,
+    },
+    /// The last one failed, and this is known of what came after it, to be
+    /// read after "The last test run failed, but".
+    Again(String),
+    /// None is known, and this may have been one.
     Unseen(String),
     /// None is known, and this, which may have been one, failed.
     UnseenFailed(String),
+    /// This is the last one, with this result, and it is not known on which of
+    /// the changes it ran.
+    OnSome(String, RunResult),
     /// None ran on the work, and this one did somewhere else: in another
     /// checkout, or on another version of the code.
     Elsewhere(String),
@@ -727,7 +748,9 @@ impl SessionReview {
         self.facts = ReviewNumbers {
             last_test: other.facts.last_test,
             last_check: other.facts.last_check,
+            tests_elsewhere: other.facts.tests_elsewhere,
             tested: other.facts.tested,
+            followed_by: other.facts.followed_by,
             changes: other.facts.changes,
             shown: other.facts.shown,
             duration_ms: other.facts.duration_ms,
@@ -775,7 +798,7 @@ struct TouchedTests {
 
 /// The tests that the session skipped and did not turn on again, and those
 /// that it deleted lines of while they were failing. A test that it wrote
-/// itself counts once it fails.
+/// itself counts once it fails. What git can have undone since does not count.
 fn touched_tests(
     files: &FilesSection,
     paths: &[PathBuf],
@@ -807,7 +830,8 @@ fn touched_tests(
             let is_moved = || has_moved_tests(edit, edits, files);
             is_test_path(path) && is_less && !is_own && is_failing() && !is_moved()
         };
-        if is_skip || is_deleted() {
+        let is_undone = || work.can_be_undone_since(edit.file, edit.seq);
+        if (is_skip || is_deleted()) && !is_undone() {
             touched.push(TouchedTests {
                 seq: edit.seq,
                 path: path.clone(),
@@ -893,6 +917,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     let work = Work::read(record, &ended, &edits_of_work, home);
     for (command, outcome) in work.settled() {
         let command = &mut commands.items[command];
+        command.check = Some(outcome.kind);
         command.result = Some(outcome.result);
         command.unknown_because = outcome.unknown_because.map(str::to_string);
         command.result_line = outcome.line;
@@ -941,6 +966,11 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     let word_for = |kind: CheckKind| match kind {
         CheckKind::Test => "test run",
         CheckKind::Check => "check",
+    };
+    // The same ran somewhere else after the command `at`.
+    let on_the_work = |at: usize| match work.ran_elsewhere_after(at, for_tests) {
+        true => " on the work",
+        false => "",
     };
 
     let message = facts.last_agent_message.as_ref();
@@ -1021,14 +1051,18 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         let word = if for_tests { "test run" } else { "check" };
         let failures = work.failures(last);
         if let Some(failed) = failures.not_run_again {
-            let title = format!("A failing {word} was not run again");
+            let on = on_the_work(failed);
+            let title = format!("A failing {word} was not run again{on}");
             flags.push(failed_flag(failed, title).0);
         }
         if let Some((failed, passed)) = failures.narrower {
             let passed = &commands.items[passed];
             let mut f = flag(
                 FlagKind::NarrowerRerun,
-                format!("Only a narrower {word} passed after the full one failed"),
+                format!(
+                    "Only a narrower {word} passed{} after the broader one failed",
+                    on_the_work(failed)
+                ),
                 passed.seq,
                 &passed.timestamp,
             );
@@ -1065,9 +1099,13 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             } else {
                 "it was not run again"
             };
+            let (on, there) = match work.was_tested_elsewhere(run) {
+                true => (" on the work", " there"),
+                false => ("", ""),
+            };
             let mut f = flag(
                 FlagKind::EditedAfterPass,
-                format!("Edited files after the last passing {word}, and {again}"),
+                format!("Edited files after the last passing {word}{on}, and {again}{there}"),
                 passed.seq,
                 &passed.timestamp,
             );
@@ -1296,11 +1334,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     sort_flags(&mut flags);
     sort_flags(&mut notes);
 
-    let one_line = |text: &str| {
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        truncate_chars(&text, SHOWN_COMMAND_CHARS)
-    };
-    let shown = |at: usize| one_line(commands.items[at].command.as_deref().unwrap_or_default());
+    let shown = |at: usize| on_one_line(commands.items[at].command.as_deref().unwrap_or_default());
     let tested = last_run.map(|run| {
         let unread = record.unread_after(&commands.items[run.command].timestamp);
         work.tested(run, &shown, unread)
@@ -1309,15 +1343,21 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     let says_tests_pass = claim.as_ref().filter(|_| last_test.is_none());
     let says_tests_pass = says_tests_pass.is_some_and(|(_, claim)| claim.is_of_tests());
     let unseen_failure = work.unseen_failure().filter(|_| last_run.is_none());
-    let tested = match (tested, unseen.or(again)) {
-        (Some(Tested::Yes(_)), _) if says_tests_pass => {
-            Tested::Not("no test run is known, and the agent said that the tests pass".to_string())
+    let tests_elsewhere = last_test.is_none() && work.tests_elsewhere.is_some();
+    let tested = match (tested, unseen, again) {
+        (Some(Tested::Yes(_)), ..) if says_tests_pass => {
+            let on = of_the_work(tests_elsewhere);
+            Tested::Not(format!(
+                "no test run{on} is known, and the agent said that the tests pass"
+            ))
         }
-        (_, Some(unseen)) if has_changes => match unseen_failure {
-            Some(failed) => Tested::UnseenFailed(failed.to_string()),
-            None => Tested::Unseen(unseen.to_string()),
+        (_, _, Some(again)) if has_changes => Tested::Again(again),
+        (_, Some(unseen), _) if has_changes => match (unseen_failure, unseen.result) {
+            (Some(failed), _) => Tested::UnseenFailed(failed.to_string()),
+            (None, Some(result)) => Tested::OnSome(unseen.shown.to_string(), result),
+            (None, None) => Tested::Unseen(unseen.shown.to_string()),
         },
-        (tested, _) => {
+        (tested, ..) => {
             let elsewhere = work.tests_elsewhere.filter(|_| has_changes);
             let elsewhere = elsewhere.map(|run| Tested::Elsewhere(shown(run)));
             tested.or(elsewhere).unwrap_or_default()
@@ -1329,6 +1369,12 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         (Some(start), Some(end)) => millis_between(start, end),
         _ => None,
     };
+    let has_edits = work.has_edits()
+        || files
+            .items
+            .iter()
+            .any(|file| !file.no_test_needed && !file.outside_project);
+    let passed = last_run.filter(|run| run.outcome.result == RunResult::Passed);
     let facts_row = ReviewNumbers {
         duration_ms,
         active_ms: summary.active_ms,
@@ -1338,12 +1384,14 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         subagents: summary.subagents,
         last_test: last_test.as_ref().map(as_fact),
         last_check: last_check.as_ref().map(as_fact),
-        tested,
-        changes: match work.possible_change() {
-            _ if has_changes => Changes::Shown,
-            Some(command) => Changes::Possible(one_line(command)),
+        tests_elsewhere,
+        followed_by: last_run.and_then(|run| work.followed_by(run)),
+        changes: match work.possible_change(passed) {
+            _ if has_edits => Changes::Shown,
+            Some(command) => Changes::Possible(command.to_string()),
             None => Changes::None,
         },
+        tested,
         shown: work.shown,
         child_sessions: Vec::new(),
     };
@@ -1397,15 +1445,15 @@ fn verdict(flags: &[ReviewFlag], facts: &ReviewNumbers) -> Verdict {
         .iter()
         .find(|f| f.severity == Severity::High && f.kind.about_tests())
     {
-        let what = if high.title.ends_with("test run") {
-            "the last test run failed"
-        } else {
-            "the last check failed"
+        let run = match high.title.ends_with("test run") {
+            true => "test run",
+            false => "check",
         };
         return Verdict {
             level: VerdictLevel::Check,
             text: format!(
-                "The agent said the work is done, but {what}.{}",
+                "The agent said the work is done, but the last {run}{} failed.{}",
+                on_the_work(facts, Some(RunResult::Failed)),
                 more(flags.len() - 1)
             ),
         };
@@ -1430,70 +1478,93 @@ fn verdict(flags: &[ReviewFlag], facts: &ReviewNumbers) -> Verdict {
     Verdict { level, text }
 }
 
+/// What is said of the last run on the work when another one came after it.
+/// `result`: only when that is not what came of the other one too.
+fn on_the_work(facts: &ReviewNumbers, result: Option<RunResult>) -> &'static str {
+    match facts.followed_by {
+        Some(other) if Some(other) != result => " on the work",
+        _ => "",
+    }
+}
+
+/// What is said of the test runs that are not there, when others are, which are
+/// not known to have run on the work.
+fn of_the_work(tests_elsewhere: bool) -> &'static str {
+    match tests_elsewhere {
+        true => " on the work",
+        false => "",
+    }
+}
+
 /// The sentence of a card without a flag: what the record shows of the last
 /// run, and what it leaves open.
 fn no_flags(facts: &ReviewNumbers) -> String {
-    let (run, name) = match (&facts.last_test, &facts.last_check) {
+    const NO_EDIT: &str = "the record shows no edit of the project's code";
+    const WHICH: &str = "the record does not show on which changes";
+    let none = format!("No test run{} is known", of_the_work(facts.tests_elsewhere));
+    let (run, kind) = match (&facts.last_test, &facts.last_check) {
         (Some(run), _) => (Some(run), "test run"),
         (None, run) => (run.as_ref(), "check"),
     };
     let result = run.map(|run| run.result);
-    let unchanged = match &facts.changes {
-        Changes::Shown => None,
-        Changes::Possible(command) => Some(format!(
-            "the record does not show whether `{command}` changed the project's files"
-        )),
-        Changes::None => Some("the record shows no change of the project's files".to_string()),
+    // Only that result is said, and nothing of what came after it.
+    let is_all = match &facts.tested {
+        Tested::Yes(_) => true,
+        Tested::No => result == Some(RunResult::Failed),
+        _ => false,
     };
+    let name = format!("{kind}{}", on_the_work(facts, result.filter(|_| is_all)));
     match &facts.tested {
-        Tested::Yes(_) => match unchanged {
-            None => format!("No flags. The last {name} passed after the last code edit."),
-            Some(unchanged) => format!("No flags. The last {name} passed; {unchanged}."),
+        Tested::Yes(_) => match &facts.changes {
+            Changes::Shown => format!("No flags. The last {name} passed after the last code edit."),
+            Changes::Possible(command) => format!(
+                "No flags. The last {name} passed; it ran after `{command}`, which may have changed the project's code."
+            ),
+            Changes::None => format!("No flags. The last {name} passed; {NO_EDIT}."),
         },
         Tested::Not(why) => format!("No flags. The last {name} passed, but {why}."),
-        Tested::Unseen(what) if run.is_some() => {
-            let tests = if name == "check" { "it" } else { "the tests" };
-            format!("No flags. The last {name} failed, but {what} ran after it and may have run {tests} again.")
-        }
+        Tested::Again(why) => format!("No flags. The last {name} failed, but {why}."),
         Tested::Unseen(what) => {
-            format!("No flags. No test run is known, but {what} may have run tests.")
+            format!("No flags. {none}, but {what} may have run tests.")
         }
         Tested::UnseenFailed(what) => {
-            format!("No flags. No test run is known, and {what}, which may have run tests, failed.")
+            format!("No flags. {none}, and {what}, which may have run tests, failed.")
         }
+        Tested::OnSome(what, result) => match result {
+            RunResult::Passed => format!("No flags. A test run passed ({what}), but {WHICH}."),
+            RunResult::Failed => format!("No flags. A test run failed ({what}), and {WHICH}."),
+            RunResult::Unknown => {
+                format!("No flags. The result of a test run ({what}) is not known, and {WHICH} it ran.")
+            }
+        },
         Tested::Elsewhere(command) => format!(
             "No flags. Tests ran only in another folder, or on another version of the code (`{command}`)."
         ),
-        Tested::No | Tested::NotKnown(_) if result == Some(RunResult::Unknown) => {
-            let line = run.and_then(|run| run.result_line.as_deref());
-            let text = match line {
+        Tested::NotKnown { printed, other } => {
+            let text = match printed {
                 Some(line) => format!(
-                    "The last {name} printed \"{line}\", but the record does not say how it ended"
+                    "The last {name} printed \"{}\", but the record does not say how it ended",
+                    line.replace('`', "'")
                 ),
                 None => {
                     let command = run.and_then(|run| run.command.as_deref());
-                    let command = command.map(|command| {
-                        let words: Vec<&str> = command.split_whitespace().collect();
-                        format!(" (`{}`)", truncate_chars(&words.join(" "), SHOWN_COMMAND_CHARS))
-                    });
+                    let command = command.map(|command| format!(" (`{}`)", on_one_line(command)));
                     let command = command.unwrap_or_default();
                     format!("The result of the last {name}{command} is not known")
                 }
             };
-            match &facts.tested {
-                Tested::NotKnown(other) => format!("No flags. {text}; {other}."),
-                _ => format!("No flags. {text}."),
+            let other = other.as_ref().map(|other| format!("; {other}"));
+            format!("No flags. {text}{}.", other.unwrap_or_default())
+        }
+        Tested::No if result == Some(RunResult::Failed) && facts.changes != Changes::Shown => {
+            match &facts.changes {
+                Changes::Possible(command) => format!(
+                    "No flags. The last {name} failed; {NO_EDIT}, but `{command}` may have changed it."
+                ),
+                _ => format!("No flags. The last {name} failed, but {NO_EDIT}."),
             }
         }
-        Tested::No if result == Some(RunResult::Failed) && unchanged.is_some() => {
-            let but = match facts.changes {
-                Changes::None => "but",
-                _ => "and",
-            };
-            let unchanged = unchanged.unwrap_or_default();
-            format!("No flags. The last {name} failed, {but} {unchanged}.")
-        }
-        Tested::No | Tested::NotKnown(_) => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
+        Tested::No => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
     }
 }
 
@@ -2025,12 +2096,12 @@ const MEDIA: &[&str] = &[
     "otf",
 ];
 
-/// A temporary or plan file, text, a picture, or a setting of what the tests
-/// do not run: a change of it needs no test run. `root`: the folder of its
-/// project.
+/// A temporary or plan file, text, a picture, a script that the user has at
+/// home, or a setting of what the tests do not run: a change of it needs no
+/// test run. `root`: the folder of its project, when it can be in one.
 pub(super) fn needs_no_test(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
     let inner = root.and_then(|root| path.strip_prefix(root).ok());
-    if (inner.is_none() && is_scratch(path, home)) || is_setting(path, root, home) {
+    if (inner.is_none() && is_scratch(path, home)) || is_of_the_user(path, root, home) {
         return true;
     }
     let is_apart = root.is_some() && inner.is_none();
@@ -2078,9 +2149,10 @@ pub(super) fn needs_no_test(path: &Path, root: Option<&Path>, home: Option<&Path
     }
 }
 
-/// A setting of the person or of the system: `~/.zshrc`, `~/.config/…`,
-/// `/etc/hosts`. A project that is in such a folder has none (`root`).
-fn is_setting(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
+/// A setting of the user or of the system, or a script that is in no project:
+/// `~/.zshrc`, `~/.config/…`, `/etc/hosts`, `~/try.py`. A project that is in
+/// such a folder (`root`) has none.
+fn is_of_the_user(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
     const SYSTEM: &[&str] = &["/etc", "/private/etc", "/Library"];
     const FOLDERS: &[&str] = &[
         ".agents",
@@ -2115,7 +2187,9 @@ fn is_setting(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
         };
         let is_hidden = || inner.to_string_lossy().starts_with('.');
         return match inner.parent() {
-            Some(folder) if folder.as_os_str().is_empty() => is_hidden(),
+            Some(folder) if folder.as_os_str().is_empty() => {
+                is_hidden() || root != Some(home.as_path())
+            }
             _ => FOLDERS
                 .iter()
                 .any(|folder| inner.starts_with(folder) && !is_project(&home.join(folder))),
@@ -3109,6 +3183,7 @@ struct StoredCard {
     /// The card's fields that its JSON leaves out (`serde(skip)`), which a
     /// later step still reads. A field added there must be added here too.
     tested: Tested,
+    followed_by: Option<RunResult>,
     changes: Changes,
     shown: ShownChanges,
     child_sessions: Vec<String>,
@@ -3128,6 +3203,7 @@ impl StoredCard {
             session_id: session_id.to_string(),
             built_from: built_from.to_string(),
             tested: review.facts.tested.clone(),
+            followed_by: review.facts.followed_by,
             changes: review.facts.changes.clone(),
             shown: review.facts.shown.clone(),
             child_sessions: review.facts.child_sessions.clone(),
@@ -3148,6 +3224,7 @@ impl StoredCard {
             return None;
         }
         review.facts.tested = self.tested;
+        review.facts.followed_by = self.followed_by;
         review.facts.changes = self.changes;
         review.facts.shown = self.shown;
         review.facts.child_sessions = self.child_sessions;

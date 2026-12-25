@@ -181,6 +181,75 @@ fn the_output_settles_what_the_status_does_not() {
     }
 }
 
+/// `npm test && cat old.log`: a line about a test that failed can be of the
+/// file, or of what a test prints.
+#[test]
+fn a_failure_that_something_else_prints() {
+    let vitest = " Test Files  3 passed (3)\n      Tests  48 passed (48)";
+    let jest = "Test Suites: 3 passed, 3 total\nTests:       48 passed, 48 total";
+    let (passed, failed, unknown) = (RunResult::Passed, RunResult::Failed, RunResult::Unknown);
+    for (tool, own, one) in [
+        ("npx vitest run", vitest, " FAIL  src/x.test.ts > login"),
+        ("npx jest", jest, "FAIL src/x.test.js"),
+    ] {
+        let (before, after) = (format!("{one}\n{own}"), format!("{own}\n{one}"));
+        for (command, text, expected) in [
+            // The exit status is the tool's own.
+            ("TOOL && cat old.log", &after, passed),
+            ("TOOL; cat old.log", &after, unknown),
+            // A script can hide it: `jest || true`.
+            ("npm test && cat old.log", &after, unknown),
+            ("npm test && git log -1", &after, unknown),
+            ("npm test && grep -rn FAIL test/fixtures", &after, unknown),
+            ("npm test; cat old.log", &after, unknown),
+            ("make test && cat old.log", &after, unknown),
+            ("npm test", &after, unknown),
+            // Its summary comes last.
+            ("npm test", &before, passed),
+            ("cat old.log; npm test", &before, passed),
+        ] {
+            let command = command.replace("TOOL", tool);
+            assert_eq!(result(&command, 0, text), expected, "{command}\n{text}");
+        }
+        // Without a summary there is only this line.
+        for (command, expected) in [
+            ("npm test", unknown),
+            ("npm test | head -3", failed),
+            ("TOOL 2>&1 | grep FAIL", failed),
+        ] {
+            let command = command.replace("TOOL", tool);
+            assert_eq!(result(&command, 0, one), expected, "{command}");
+        }
+    }
+    for (command, text, expected) in [
+        // Two suites, and the second one failed.
+        (
+            "npm run test:unit; npm run test:e2e",
+            format!("{vitest}\nTests:       1 failed, 4 passed, 5 total"),
+            failed,
+        ),
+        // The words of a script, or of what comes after it.
+        ("./verify.sh", "2 tests failed".to_string(), unknown),
+        (
+            "./verify.sh | tail -1",
+            "2 tests failed".to_string(),
+            failed,
+        ),
+        (
+            "./verify.sh | tail -1; cat old.log",
+            "2 tests failed".to_string(),
+            unknown,
+        ),
+        (
+            "xcodebuild test 2>&1 | grep -E 'failed|error:'",
+            "Test Case '-[AppTests.LoginTests testLogin]' failed (0.123 seconds).".to_string(),
+            failed,
+        ),
+    ] {
+        assert_eq!(result(command, 0, &text), expected, "{command}\n{text}");
+    }
+}
+
 /// The first can be a run of what was there before the fix.
 #[test]
 fn tests_that_have_to_fail_before_those_that_have_to_pass() {

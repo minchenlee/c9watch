@@ -235,11 +235,19 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
         }
         "rsync" | "scp" => {
             let to = args.names().next_back()?;
-            let is_remote = to
-                .split_once(':')
-                .is_some_and(|(host, _)| !host.contains('/'));
-            let changes = !is_remote && !args.has_letter('n');
-            changes.then(|| cx.write([to].into_iter()))?
+            let is_remote = |path: &str| {
+                let host = path.split_once(':');
+                host.is_some_and(|(host, _)| !host.contains('/'))
+            };
+            if is_remote(to) || args.has_letter('n') {
+                return None;
+            }
+            match copied_by_rsync(args).filter(|_| name == "rsync") {
+                Some(from) if !from.iter().any(|path| is_remote(path)) => {
+                    cx.copy_of(from.into_iter(), to)
+                }
+                _ => cx.write([to].into_iter()),
+            }
         }
         // Pictures and film. What they make is their last name.
         "convert" | "cwebp" | "ffmpeg" | "gifsicle" | "magick" | "optipng" | "pngquant"
@@ -604,6 +612,47 @@ impl<'a> Args<'a> {
             .position(|arg| options.contains(&arg.as_str()))?;
         self.0.get(at + 1)
     }
+}
+
+/// What `rsync` copies, when that is all but what is made again: `rsync -a
+/// --exclude node_modules ./ /tmp/try/`.
+fn copied_by_rsync<'a>(args: Args<'a>) -> Option<Vec<&'a str>> {
+    const HARMLESS: &[&str] = &[
+        "--archive",
+        "--delete",
+        "--progress",
+        "--quiet",
+        "--recursive",
+        "--stats",
+        "--verbose",
+    ];
+    let mut names: Vec<&str> = Vec::new();
+    let mut is_deep = false;
+    let mut words = args.0.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (option, value) = match word.split_once('=') {
+            Some((option, value)) => (option, Some(value)),
+            None => (word, None),
+        };
+        if option == "--exclude" {
+            let left_out = value.or_else(|| words.next())?;
+            let left_out = Path::new(left_out.trim_matches('/'));
+            if left_out != Path::new(".git") && !is_made_by_a_build(left_out, Path::new("")) {
+                return None;
+            }
+        } else if HARMLESS.contains(&word) {
+            is_deep |= matches!(word, "--archive" | "--recursive");
+        } else if let Some(flags) = word.strip_prefix('-') {
+            if !flags.chars().all(|flag| "ahlmpqrtvzPW".contains(flag)) {
+                return None;
+            }
+            is_deep |= flags.contains(['a', 'r']);
+        } else {
+            names.push(word);
+        }
+    }
+    names.pop();
+    (is_deep && !names.is_empty()).then_some(names)
 }
 
 fn package_manager(name: &str, args: Args) -> Option<Does> {
@@ -1005,7 +1054,11 @@ mod tests {
                 "awk '{ printf(\"%s;\", $1) >> \"src/a.ts\"; }' a.txt",
                 "src/a.ts",
             ),
-            ("rsync -a /tmp/x/ src/", "src"),
+            // It leaves some as they are.
+            ("rsync -a --ignore-existing /tmp/x/ src/", "src"),
+            ("rsync -a --exclude '*.test.ts' /tmp/x/ src/", "src"),
+            ("rsync -au /tmp/x/ src/", "src"),
+            ("rsync -a host:x/ src/", "src"),
             ("cat > src/a.ts <<'EOF'\nlet a = 1;\nEOF", "src/a.ts"),
             ("echo x | tee src/a.ts", "src/a.ts"),
             ("python3 -c \"open('a.py', 'w').write('x')\"", "a.py"),
@@ -1033,6 +1086,12 @@ mod tests {
             ("cp /tmp/a.ts src/a.ts", &["/tmp/a.ts"][..], "src/a.ts"),
             ("cp -p a.ts b.ts /tmp/kept", &["a.ts", "b.ts"], "/tmp/kept"),
             ("cp -t src /tmp/a.ts", &["/tmp/a.ts"], "src"),
+            ("rsync -a src test /tmp/x/", &["src", "test"], "/tmp/x"),
+            (
+                "rsync -a --delete --exclude=node_modules --exclude '/dist/' ./ /tmp/x",
+                &["."],
+                "/tmp/x",
+            ),
             ("cd src && cp ../b.ts b.ts", &["b.ts"], "src/b.ts"),
             ("cat /tmp/a.ts > src/a.ts", &["/tmp/a.ts"], "src/a.ts"),
             ("cp src/a.ts{,.bak}", &["src/a.ts"], "src/a.ts.bak"),

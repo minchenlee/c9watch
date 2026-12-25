@@ -4,7 +4,7 @@
 //! `review_programs.rs`, `shell_edits.rs` and `review_scope.rs`.
 
 use super::super::super::activity::CommandFacts;
-use super::super::super::git_output::{git_said, missing_files, not_there};
+use super::super::super::git_output::{git_said, missing_files, no_script, not_there};
 use super::super::super::review_unseen::{says_failed, shows_tests};
 use super::super::super::skipped_tests::EditedLines;
 use super::*;
@@ -37,6 +37,41 @@ fn says_in(project: &str, steps: &[&str]) -> String {
 
 /// [`says`], with the agent's last message.
 fn says_after(project: &str, steps: &[&str], message: &str) -> String {
+    let review = review_of((project, HOME), steps, message);
+    let titles: Vec<_> = review
+        .flags
+        .iter()
+        .map(|flag| flag.title.as_str())
+        .collect();
+    if !titles.is_empty() {
+        return titles.join(", ");
+    }
+    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    let text = review.verdict.text.as_str();
+    if matches!(review.facts.tested, Tested::Yes(_)) {
+        let says_so = text.ends_with(" passed after the last code edit.")
+            || text.contains(" passed; it ran after `")
+            || text.ends_with(" passed; the record shows no edit of the project's code.");
+        assert!(says_so, "{text}");
+        return PASSED.to_string();
+    }
+    let why = ["No flags. The last test run", "No flags. The last check"]
+        .iter()
+        .find_map(|start| {
+            let text = text.strip_prefix(start)?;
+            let text = text.strip_prefix(" on the work").unwrap_or(text);
+            text.strip_prefix(" passed, but ")
+        });
+    why.unwrap_or(text).trim_end_matches('.').to_string()
+}
+
+/// The card of a session with the steps of [`says`] in the folder `project`,
+/// of a user with this `home`.
+pub(super) fn review_of(
+    (project, home): (&str, &str),
+    steps: &[&str],
+    message: &str,
+) -> SessionReview {
     let mut events = Vec::new();
     let mut facts = said(99, message);
     for (n, step) in (1..).zip(steps) {
@@ -91,6 +126,7 @@ fn says_after(project: &str, steps: &[&str], message: &str) -> String {
                 background: what == "background",
                 git: git_said(text, output),
                 not_there: not_there(text, output),
+                no_script: no_script(output),
                 missing: missing_files(output),
                 shows_tests: shows_tests(text, output),
                 says_failed: says_failed(text, output),
@@ -111,27 +147,7 @@ fn says_after(project: &str, steps: &[&str], message: &str) -> String {
         review: facts,
         ..RawActivity::default()
     };
-    let review = card(SessionProvider::ClaudeCode, raw, Some(Path::new(HOME)));
-    let titles: Vec<_> = review
-        .flags
-        .iter()
-        .map(|flag| flag.title.as_str())
-        .collect();
-    if !titles.is_empty() {
-        return titles.join(", ");
-    }
-    assert_eq!(review.verdict.level, VerdictLevel::Clear);
-    let text = review.verdict.text.as_str();
-    if matches!(review.facts.tested, Tested::Yes(_)) {
-        let says_so = text.ends_with(" passed after the last code edit.")
-            || text.contains(" passed; the record ");
-        assert!(says_so, "{text}");
-        return PASSED.to_string();
-    }
-    let why = ["No flags. The last test run", "No flags. The last check"]
-        .iter()
-        .find_map(|start| text.strip_prefix(start)?.strip_prefix(" passed, but "));
-    why.unwrap_or(text).trim_end_matches('.').to_string()
+    card(SessionProvider::ClaudeCode, raw, Some(Path::new(home)))
 }
 
 pub(super) fn check(rows: &[(&[&str], &str)]) {
@@ -444,7 +460,7 @@ fn a_job_of_a_workflow() {
     check(&[
         (
             &["edit a.py", "ok act -j test-unit"],
-            "only `act test-unit` ran after `a.py` was edited",
+            "the record shows only the tests of `act test-unit` after `a.py` was edited",
         ),
         // All jobs, and one that runs no tests.
         (
@@ -474,7 +490,7 @@ fn tests_that_the_agent_says_ran() {
 #[test]
 fn a_session_that_changes_nothing() {
     const FAILED: &str =
-        "No flags. The last test run failed, but the record shows no change of the project's files";
+        "No flags. The last test run failed, but the record shows no edit of the project's code";
     let says = |steps: &[&str], message: &str| says_after(HERE, steps, message);
     let found = "Two findings, both in the parser.";
     let failed = &["failed npm test"][..];
@@ -492,11 +508,10 @@ fn a_session_that_changes_nothing() {
         assert_eq!(says(steps, "All tests pass."), narrower, "{steps:?}");
     }
     assert_eq!(says(&["ok npm test"], found), PASSED);
-    for step in ["ok git pull", "ok git checkout fix"] {
-        assert_eq!(says(&[step, "failed npm test"], found), FAILED, "{step}");
-    }
     // It is not known that it changed something.
     for (step, command) in [
+        ("ok git pull", "git pull"),
+        ("ok git checkout fix", "git checkout fix"),
         ("ok ./gen.sh", "./gen.sh"),
         ("ok claude -p 'Fix it'", "claude -p Fix it"),
         ("failed npm install left-pad", "npm install left-pad"),
@@ -505,7 +520,7 @@ fn a_session_that_changes_nothing() {
             "mcp__figma__update_text_content",
         ),
     ] {
-        let unknown = format!("No flags. The last test run failed, and the record does not show whether `{command}` changed the project's files");
+        let unknown = format!("No flags. The last test run failed; the record shows no edit of the project's code, but `{command}` may have changed it");
         assert_eq!(says(&[step, "failed npm test"], found), unknown, "{step}");
     }
     // Its report is no change of the project.
@@ -613,7 +628,7 @@ fn work_in_a_worktree_is_tested_there() {
         ),
         (
             &[made, "ok sed -i 's/a/b/' ../fix/src/a.ts", "ok npm test"],
-            "not in the folder where `sed -i s/a/b/ ../fix/src/a.ts` ran",
+            "not in the folder of `/repo/fix/src/a.ts`, which `sed -i s/a/b/ ../fix/src/a.ts` may have changed",
         ),
         (
             &[
@@ -622,7 +637,7 @@ fn work_in_a_worktree_is_tested_there() {
                 "ok sed -i 's/a/b/' ../fix/src/a.ts",
                 "ok npm test",
             ],
-            "not in the folder where `sed -i s/a/b/ ../fix/src/a.ts` ran",
+            "not in the folder of `/repo/fix/src/a.ts`, which `sed -i s/a/b/ ../fix/src/a.ts` may have changed",
         ),
         // The main checkout holds the worktree, and is another one.
         (
@@ -645,8 +660,8 @@ fn what_is_tried_in_a_worktree() {
     let work = ["edit src/a.ts", "ok npm test"];
     let after = |steps: &[&str]| says(&[&work[..], &[made], steps].concat());
     let before = |steps: &[&str]| says(&[&[made], steps, &work[..]].concat());
-    let not_there = "not in the folder where `sed -i s/a/b/ src/a.ts` ran";
-    let is_after = "`sed -i s/a/b/ src/a.ts` changed files after it";
+    let not_there = "not in the folder of `/repo/try/src/a.ts`, which `sed -i s/a/b/ src/a.ts` may have changed";
+    let is_after = "`sed -i s/a/b/ src/a.ts` ran after it and may have changed files";
     for (steps, expected_after, expected_before) in [
         (&[changed][..], is_after, not_there),
         (&[changed, "ok [../try] npm test"], PASSED, PASSED),
@@ -704,14 +719,14 @@ fn code_that_a_command_writes_in_another_repository() {
     let says = |step: &str| says_in(&app, &["edit src/a.ts", "ok npm test", step]);
     assert_eq!(
         says("ok cd ../lib && sed -i 's/a/b/' src/b.ts"),
-        "`sed -i s/a/b/ src/b.ts` changed files after it"
+        "`sed -i s/a/b/ src/b.ts` ran after it and may have changed files"
     );
     // No code, or in no repository.
     assert_eq!(says("ok cp build/app.html ../lib/index.html"), PASSED);
     assert_eq!(says("ok cp src/a.ts ../notes/a.ts"), PASSED);
 
     // Of a folder that is gone it is not known.
-    let changed = "`sed -i s/a/b/ src/b.ts` changed files after it";
+    let changed = "`sed -i s/a/b/ src/b.ts` ran after it and may have changed files";
     assert_eq!(says("ok [.wt/gone] sed -i 's/a/b/' src/b.ts"), changed);
     // The folder of this test can be in a repository, and `/repo` is in none.
     let says = |step: &str| says_in(HERE, &["edit src/a.ts", "ok npm test", step]);
@@ -725,9 +740,11 @@ fn code_that_a_command_writes_in_another_repository() {
         let step = format!("ok [{folder}] sed -i 's/a/b/' src/b.ts");
         says_in(project, &[&step, "ok npm test"])
     };
-    let elsewhere = "not in the folder where `sed -i s/a/b/ src/b.ts` ran";
-    assert_eq!(says(HERE, "../gone"), elsewhere);
-    assert_eq!(says(&app, ".wt/gone"), elsewhere);
+    let elsewhere = |file: &str| {
+        format!("not in the folder of `{file}`, which `sed -i s/a/b/ src/b.ts` may have changed")
+    };
+    assert_eq!(says(HERE, "../gone"), elsewhere("/repo/gone/src/b.ts"));
+    assert_eq!(says(&app, ".wt/gone"), elsewhere(".wt/gone/src/b.ts"));
     assert_eq!(says(&app, ".tools/gen"), PASSED);
 }
 
@@ -742,7 +759,7 @@ fn work_that_is_merged_into_another_checkout() {
     check(&[
         (
             &[made, edited, tested, merged],
-            "`git merge fix` changed `src/a.ts` after it",
+            "`git merge fix` ran after it and may have changed `src/a.ts`",
         ),
         (&[made, edited, tested, merged, "ok npm test"], PASSED),
         (&[made, edited, tested, merged, "failed npm test"], CLAIMED),
@@ -775,7 +792,7 @@ fn work_that_is_merged_into_another_checkout() {
         (&[made, edited, tested, "ok git pull && npm test"], PASSED),
         (
             &[made, edited, tested, "ok git pull", "failed npm test"],
-            "one after it failed (`npm test`), and the record does not show on which changes",
+            "a later one failed (`npm test`), and the record does not show on which changes",
         ),
         (
             &[
@@ -796,7 +813,7 @@ fn work_that_is_merged_into_another_checkout() {
                 "ok npm test",
                 "ok cd ../main && git merge fix",
             ],
-            "`git merge fix` changed files after it",
+            "`git merge fix` ran after it and may have changed files",
         ),
         (
             &[
@@ -812,7 +829,7 @@ fn work_that_is_merged_into_another_checkout() {
                 "ok npm test",
                 "failed cd ../main && git checkout main && npm test",
             ],
-            "one after it failed (`cd ../main && git checkout main && npm test`), and the record \
+            "a later one failed (`cd ../main && git checkout main && npm test`), and the record \
              does not show on which changes",
         ),
         // An old version, to see how the tests did.
@@ -1003,7 +1020,7 @@ fn work_that_is_tested_after_it_was_merged() {
                 "ok git merge fix",
                 "ok npx vitest run src/b.test.ts",
             ],
-            "Only a narrower test run passed after the full one failed",
+            "Only a narrower test run passed after the broader one failed",
         ),
     ]);
 }
@@ -1016,15 +1033,16 @@ fn a_run_after_a_merge_is_about_what_it_brought() {
     let tested = "ok [../app-fix] npm test";
     let committed = "ok [../app-fix] git add -A && git commit -m x";
     let merged = "ok git merge fix";
-    let brought = "`git merge fix` brought `packages/api/src/a.ts`";
-    let elsewhere = format!("not in the folder where {brought}");
+    let brought = "`git merge fix`, which may have brought `packages/api/src/a.ts`";
+    let elsewhere =
+        "not in the folder of `packages/api/src/a.ts`, which `git merge fix` may have brought";
     for (run, expected) in [
         ("ok npm test", PASSED),
         ("ok [packages/api] npm test", PASSED),
-        ("ok [packages/web] npm test", &elsewhere),
+        ("ok [packages/web] npm test", elsewhere),
         (
             "ok npm test -- packages/web",
-            &format!("only selected tests ran after {brought}"),
+            &format!("the record shows only selected tests after {brought}"),
         ),
         (
             "ok pytest",
@@ -1162,7 +1180,7 @@ fn whether_a_stash_put_the_changes_away() {
         ),
         (
             &["edit src/a.ts", "ok npm test", away, "ok npm run build"],
-            "the changes were put away (`git stash`) and not brought back",
+            "changes were put away (`git stash`), and the record does not show that they were brought back",
         ),
         (
             &[
@@ -1172,12 +1190,12 @@ fn whether_a_stash_put_the_changes_away() {
                 "ok npm test",
                 "failed git stash pop => The stash entry is kept in case you need it again.",
             ],
-            "`git stash pop` changed files after it",
+            "`git stash pop` ran after it and may have changed files",
         ),
         // Its changes come from an earlier time.
         (
             &["edit src/a.ts", "ok npm test", back],
-            "`git stash pop` changed files after it",
+            "`git stash pop` ran after it and may have changed files",
         ),
     ]);
 }
@@ -1239,7 +1257,7 @@ fn a_run_that_did_not_pass_stays_open_until_the_same_tests_pass() {
                 "ok npm run test:e2e | tail -3",
                 "ok npm test",
             ],
-            "the result of another one is not known (`npm run test:e2e | tail -3`)",
+            "the result of an earlier one is not known (`npm run test:e2e | tail -3`)",
         ),
         (
             &["edit src/a.ts", "failed npm run lint", "ok npm test"],
@@ -1266,7 +1284,7 @@ fn a_run_that_did_not_pass_stays_open_until_the_same_tests_pass() {
                 "failed npx vitest run src/a.test.ts src/b.test.ts",
                 "ok npx vitest run src/a.test.ts",
             ],
-            "Only a narrower test run passed after the full one failed",
+            "Only a narrower test run passed after the broader one failed",
         ),
         (
             &["edit src/a.ts", "failed npm test", "refused npm test"],
@@ -1340,7 +1358,7 @@ fn what_a_script_ran_shows_in_its_output() {
             python,
             "npm test && pytest tests/test_b.py",
             PYTEST,
-            "only selected tests ran after `api/a.py` was edited",
+            "the record shows only selected tests and tests in another language after `api/a.py` was edited",
         ),
     ] {
         let steps = [format!("edit {file}"), format!("ok {command} => {output}")];
@@ -1535,20 +1553,20 @@ fn a_run_of_some_tests_is_no_pass() {
     check(&[
         (
             &["edit src/a.ts", "ok npx vitest run src/a.test.ts"],
-            "only selected tests ran after `src/a.ts` was edited",
+            "the record shows only selected tests after `src/a.ts` was edited",
         ),
         // By the name of the script.
         (
             &["edit src/a.ts", "ok npm run test:unit"],
-            "only `test:unit` ran after `src/a.ts` was edited",
+            "the record shows only the tests of `test:unit` after `src/a.ts` was edited",
         ),
         (
             &["edit src/a.ts", "ok make test-unit"],
-            "only `make test-unit` ran after `src/a.ts` was edited",
+            "the record shows only the tests of `make test-unit` after `src/a.ts` was edited",
         ),
         (
             &["edit src/a.ts", "ok npm test --workspace web"],
-            "only selected tests ran after `src/a.ts` was edited",
+            "the record shows only selected tests after `src/a.ts` was edited",
         ),
         // From a list of all of them, and from any other.
         (
@@ -1560,11 +1578,11 @@ fn a_run_of_some_tests_is_no_pass() {
         ),
         (
             &["edit src/a.ts", "ok cat list.txt | xargs npx vitest run"],
-            "only selected tests ran after `src/a.ts` was edited",
+            "the record shows only selected tests after `src/a.ts` was edited",
         ),
         (
             &["edit src/a.py", "failed pytest", "ok pytest --lf"],
-            "Only a narrower test run passed after the full one failed",
+            "Only a narrower test run passed after the broader one failed",
         ),
         (
             &[
@@ -1584,7 +1602,7 @@ fn a_run_of_some_tests_is_no_pass() {
         (&["edit web/a.go", "ok go test ./web"], PASSED),
         (
             &["edit web/a.go", "edit api/a.go", "ok go test ./web"],
-            "only selected tests ran after `api/a.go` was edited",
+            "the record shows only selected tests after `api/a.go` was edited",
         ),
         // The run of all tests came before the last edit.
         (
@@ -1594,29 +1612,38 @@ fn a_run_of_some_tests_is_no_pass() {
                 "edit src/b.ts",
                 "ok npx vitest run src/b.test.ts",
             ],
-            "only selected tests ran after `src/b.ts` was edited",
+            "the record shows only selected tests after `src/b.ts` was edited",
         ),
         (
             &["ok python3 scripts/gen.py", "ok npm test -- -t login"],
-            "only selected tests ran after `python3 scripts/gen.py` ran",
+            "the record shows only selected tests after `python3 scripts/gen.py` ran",
         ),
-        // The reason that says the most.
+        // Each of them.
         (
             &[
                 "edit web/a.ts",
                 "ok npx vitest run src/b.test.ts",
                 "ok cargo test",
             ],
-            "only selected tests ran after `web/a.ts` was edited",
+            "the record shows only selected tests and tests in another language after `web/a.ts` was edited",
         ),
         (
             &["edit web/a.ts", "ok cd api && npm test", "ok cargo test"],
-            "not in the folder where `web/a.ts` was edited",
+            "the record shows only tests in another folder and tests in another language after `web/a.ts` was edited",
+        ),
+        // A check is none.
+        (
+            &[
+                "edit src/a.ts",
+                "ok npx vitest run src/a.test.ts",
+                "ok npx tsc --noEmit",
+            ],
+            "the record shows only selected tests after `src/a.ts` was edited",
         ),
         // Without tests, the files that were checked.
         (
             &["edit src/a.ts", "edit src/b.ts", "ok npx eslint src/a.ts"],
-            "only selected files were checked after `src/b.ts` was edited",
+            "the record shows only a check of selected files after `src/b.ts` was edited",
         ),
         (&["edit src/a.ts", "ok npx eslint src/a.ts"], PASSED),
         // An option that is not known can be anything.
@@ -1645,7 +1672,7 @@ fn what_ran_after_the_tests() {
         // Of two, the one that is sure.
         (
             &["edit src/a.ts", "ok npm test", "ok rm src/b.ts && ./gen.sh"],
-            "`rm src/b.ts` changed files after it",
+            "`rm src/b.ts` ran after it and may have changed files",
         ),
         (
             &[
@@ -1661,7 +1688,7 @@ fn what_ran_after_the_tests() {
                 "ok npm test",
                 "ok git checkout main && git pull",
             ],
-            "`git pull` changed files after it",
+            "`git pull` ran after it and may have changed files",
         ),
         // In a folder of its own, or in none that is known.
         (
@@ -1689,7 +1716,7 @@ fn what_ran_after_the_tests() {
                 "ok npm test",
                 "tool mcp__serena__replace_symbol_body src/a.ts",
             ],
-            "`mcp__serena__replace_symbol_body` changed `src/a.ts` after it",
+            "`mcp__serena__replace_symbol_body` ran after it and may have changed `src/a.ts`",
         ),
         (
             &[
@@ -1697,7 +1724,7 @@ fn what_ran_after_the_tests() {
                 "ok npm test",
                 "tool mcp__serena__replace_symbol_body",
             ],
-            "`mcp__serena__replace_symbol_body` changed files after it",
+            "`mcp__serena__replace_symbol_body` ran after it and may have changed files",
         ),
         (
             &[
@@ -2102,7 +2129,7 @@ fn a_prompt_or_an_env_file_that_changes() {
     for file in ["prompts/a.md", "src/prompts/system.txt"] {
         let edited = format!("`{file}` was edited after it");
         assert_eq!(after_pass(&format!("edit {file}")), edited);
-        let written = format!("`echo x > {file}` changed files after it");
+        let written = format!("`echo x > {file}` ran after it and may have changed files");
         assert_eq!(after_pass(&format!("ok echo x > {file}")), written);
     }
     // A flag of its own says that these changed.
@@ -2332,7 +2359,7 @@ fn files_that_came_and_went() {
                 "ok npm test",
                 "ok rm src/b.ts",
             ],
-            "`rm src/b.ts` changed files after it",
+            "`rm src/b.ts` ran after it and may have changed files",
         ),
         // Nor can tests in another language be those that failed.
         (
@@ -2348,7 +2375,7 @@ fn files_that_came_and_went() {
         // It was there before.
         (
             &["edit src/a.ts", "ok npm test", "ok rm src/b.ts"],
-            "`rm src/b.ts` changed files after it",
+            "`rm src/b.ts` ran after it and may have changed files",
         ),
     ]);
 }

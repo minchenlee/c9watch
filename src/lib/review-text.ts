@@ -70,8 +70,9 @@ export function failedHow(flag: ReviewFlag): string {
 
 /** What the record does not show after the failed run of a flag. */
 export function missingAfter(flag: ReviewFlag): string {
-	if (flag.title.endsWith('not run again')) return 'not run again';
-	return `no passing ${flag.title.endsWith('test run') ? 'test run' : 'check'} after`;
+	// "… not run again on the work": it ran again somewhere else.
+	const again = /not run again(?: on the work)?$/.exec(flag.title);
+	return again?.[0] ?? `no passing ${flag.title.endsWith('test run') ? 'test run' : 'check'} after`;
 }
 
 /** The card's sentence in pieces, `code` where it quotes a command or a file.
@@ -85,7 +86,7 @@ export function verdictParts(text: string): { text: string; code: boolean }[] {
 }
 
 export interface LastRunText {
-	/** `null`: no test run and no check. */
+	/** `null`: no test run and no check is known. */
 	run: ReviewLastRun | null;
 	label: 'Last test run' | 'Last check';
 	text: string;
@@ -94,10 +95,10 @@ export interface LastRunText {
 
 /** The card's box for the last test run, or check when there is none. */
 export function lastRunText(review: SessionReview): LastRunText {
-	const { lastTest, lastCheck } = review.facts;
+	const { lastTest, lastCheck, testsElsewhere } = review.facts;
 	const run = lastTest ?? lastCheck ?? null;
 	const label = run && !lastTest ? 'Last check' : 'Last test run';
-	if (!run) return { run, label, text: 'none', tone: 'none' };
+	if (!run) return { run, label, text: testsElsewhere ? 'none known on the work' : 'none known', tone: 'none' };
 	const result = run.result ?? (run.status === 'error' ? 'failed' : 'passed');
 	if (result === 'unknown') return { run, label, text: 'result unknown', tone: 'warn' };
 	if (result === 'failed') return { run, label, text: 'failed', tone: 'bad' };

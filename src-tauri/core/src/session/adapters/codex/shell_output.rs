@@ -21,7 +21,7 @@
 //! A long output is cut in the middle (`…512 tokens truncated…`).
 
 use crate::session::activity::{ActivityStatus, CommandFacts};
-use crate::session::git_output::{git_said, missing_files, not_there};
+use crate::session::git_output::{git_said, missing_files, no_script, not_there};
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
 use crate::session::review_unseen::{says_failed, shows_tests};
 use regex::Regex;
@@ -191,6 +191,7 @@ impl ShellOutput {
             background: self.session.is_some(),
             git: git_said(command, &self.text),
             not_there: not_there(command, &self.text),
+            no_script: no_script(&self.text),
             missing: missing_files(&self.text),
             shows_tests: shows_tests(command, &self.text),
             says_failed: says_failed(command, &self.text),

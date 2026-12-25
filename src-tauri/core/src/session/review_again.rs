@@ -12,8 +12,8 @@ use super::super::review_runners::tool_name;
 use super::super::review_runs::Went;
 use super::super::review_unseen::{can, starts_a_script, starts_others, tool_can, Can};
 use super::super::shell::Segment;
-use super::super::shell_edits::{shown_words, Act};
-use super::undone::{has_worked, is_in_background, is_skipped, works};
+use super::super::shell_edits::{on_one_line, shown_words, Act};
+use super::undone::{has_run, has_worked, is_in_background, is_skipped, works};
 use super::{result, Change, Command, Place, Ran, Reader, RunResult, Unit, When, Work};
 use std::collections::{BTreeMap, HashMap};
 
@@ -30,6 +30,18 @@ pub(super) struct UnseenRun {
     has_worked: Option<bool>,
     /// The command ended with an error, and no known run in it failed.
     can_have_failed: bool,
+    /// What came of it, of a test run that the card knows, when the record does
+    /// not show on which of the changes it ran.
+    result: Option<RunResult>,
+}
+
+/// The last thing that can have run the tests of the work.
+pub(in super::super) struct Unseen<'a> {
+    /// Its name in a sentence.
+    pub shown: &'a str,
+    /// It did run tests, and with this result. The record does not show on
+    /// which of the changes.
+    pub result: Option<RunResult>,
 }
 
 /// A file that was edited after a run.
@@ -87,6 +99,7 @@ impl Reader<'_> {
                 words: String::new(),
                 has_worked: None,
                 can_have_failed: false,
+                result: None,
             });
         }
         let runs = command.outcome.as_ref().map(|outcome| &outcome.runs);
@@ -156,15 +169,24 @@ impl Reader<'_> {
                 Some(RunResult::Unknown) => None,
                 // Its own words, also when it ends with 0 all the same.
                 None if says_failed == Some(at) || (is_error && is_last) => Some(false),
-                None => has_worked(segments, at, is_ok).filter(|worked| *worked),
+                None => has_worked(segments, runs, at, is_ok).filter(|worked| *worked),
+            };
+            let can_have_failed = run.is_none() && (is_error || has_worked == Some(false));
+            // It is said that this ran, or that it failed.
+            let is_known = has_run(segments, runs, at, is_ok)
+                && (!can_have_failed || has_worked == Some(false));
+            let shown = match is_known {
+                true => shown_words(&segments[at].words),
+                false => on_one_line(command.text.unwrap_or_default()),
             };
             self.unseen.push(UnseenRun {
                 when: when(at),
                 can,
-                shown: format!("`{}`", shown_words(&segments[at].words)),
+                shown: format!("`{shown}`"),
                 words: same_words(&segments[at]),
                 has_worked,
-                can_have_failed: run.is_none() && (is_error || has_worked == Some(false)),
+                can_have_failed,
+                result: None,
             });
         }
     }
@@ -188,6 +210,7 @@ impl Reader<'_> {
             // That it answered says nothing about the tests.
             has_worked: has_failed.then_some(false),
             can_have_failed: has_failed,
+            result: None,
         });
     }
 
@@ -208,6 +231,7 @@ impl Reader<'_> {
                 words: String::new(),
                 has_worked: None,
                 can_have_failed: false,
+                result: None,
             });
         }
     }
@@ -221,15 +245,14 @@ impl UnseenRun {
 }
 
 impl Work {
-    /// Adds the test runs of which the record does not show on which of the
-    /// changes they ran.
+    /// Adds the runs of which the record does not show on which of the changes
+    /// they ran.
     pub(super) fn with_doubtful_runs(mut self) -> Self {
-        let is_doubtful = |run: &&Ran| {
-            run.is_test() && run.result.is_some() && run.is_on_part && !run.is_on_undone
-        };
+        let is_doubtful = |run: &&Ran| run.result.is_some() && run.is_on_part && !run.is_on_undone;
         let doubtful = self.runs.iter().filter(is_doubtful).map(|run| UnseenRun {
             when: run.when,
-            can: Can::Test,
+            // A check says no more about the tests than a build does.
+            can: if run.is_test() { Can::Test } else { Can::Build },
             shown: format!("`{}`", run.shown),
             words: String::new(),
             has_worked: match run.result {
@@ -238,6 +261,7 @@ impl Work {
                 _ => None,
             },
             can_have_failed: false,
+            result: run.result,
         });
         self.unseen.extend(doubtful);
         self.unseen.sort_by_key(|unseen| unseen.when.order());
@@ -246,20 +270,37 @@ impl Work {
 
     /// The last thing after `run`, in another command, that can have run the
     /// same again, and is not known to have failed.
-    pub(super) fn again(&self, run: &Ran) -> Option<&str> {
+    pub(super) fn again(&self, run: &Ran) -> Option<&UnseenRun> {
         let mut latest_first = self.unseen.iter().rev();
-        let again = latest_first.find(|unseen| {
+        latest_first.find(|unseen| {
             unseen.can_be(run.is_test())
                 && unseen.has_worked != Some(false)
                 && unseen.when.order().0 != run.when.order().0
                 && unseen.when.follows(run.when) != Some(false)
-        });
-        again.map(|unseen| unseen.shown.as_str())
+        })
     }
 
-    /// [`Self::again`], of the last run of a command.
-    pub fn can_have_run_again(&self, unit: &Unit) -> Option<&str> {
-        self.again(&self.runs[unit.last])
+    /// [`Self::again`], of the last run of a command, which failed: to be read
+    /// after "The last test run failed, but".
+    pub fn can_have_run_again(&self, unit: &Unit) -> Option<String> {
+        let run = &self.runs[unit.last];
+        let again = self.again(run)?;
+        let shown = &again.shown;
+        let other = self.other(again.when, again.can == Can::Test, unit);
+        Some(match again.result {
+            Some(RunResult::Passed) => {
+                format!("{other} passed ({shown}), and the record does not show on which changes")
+            }
+            Some(_) => format!("the result of {other} is not known ({shown})"),
+            None => {
+                let tests = if unit.for_tests { "the tests" } else { "it" };
+                let when = match again.when.follows(run.when) {
+                    Some(true) => "after it",
+                    _ => "at the same time",
+                };
+                format!("{shown} ran {when} and may have run {tests} again")
+            }
+        })
     }
 
     /// The last thing that can have tested, or checked, what was done `when`.
@@ -270,12 +311,15 @@ impl Work {
         tested.map(|unseen| unseen.shown.as_str())
     }
 
-    /// The last thing that can have run tests, for a session without a known
-    /// run.
-    pub fn unseen(&self) -> Option<&str> {
+    /// The last thing that can have run tests, for a session without a run
+    /// that is known to be of the work.
+    pub fn unseen(&self) -> Option<Unseen<'_>> {
         let mut latest_first = self.unseen.iter().rev();
-        let unseen = latest_first.find(|unseen| unseen.can >= Can::Check);
-        unseen.map(|unseen| unseen.shown.as_str())
+        let unseen = latest_first.find(|unseen| unseen.can >= Can::Check)?;
+        Some(Unseen {
+            shown: &unseen.shown,
+            result: unseen.result,
+        })
     }
 
     /// The last command that can have run tests, failed, and did not work
@@ -291,8 +335,9 @@ impl Work {
         Some(&self.unseen[failed].shown)
     }
 
-    /// Whether one of the changes `undoing`, or a `git stash`, can have undone
-    /// what was done to the file of `change` at `when`.
+    /// Whether one of the changes `undoing`, a `git stash` or something of
+    /// [`Self::undoing`] can have undone what was done to the file of `change`
+    /// at `when`.
     fn can_be_undone(&self, change: &Change, when: When, undoing: &[&Change]) -> bool {
         let is_there = |place: &Option<Place>| place.as_ref().is_none_or(|at| change.is_in(at));
         let is_later = |other: When| other.order() > when.order();
@@ -305,12 +350,38 @@ impl Work {
                 .is_some_and(|undone| undone.order() == when.order())
                 || path.is_some_and(|path| restored.is_some_and(|all| path.starts_with(all)))
         });
+        let mut others = self.undoing.iter();
         let mut away = self.put_away.iter();
         is_undone
+            || others.any(|other| is_later(other.when) && other.is_about(change))
             || away.any(|away| {
                 let is_since = away.since.is_none_or(|since| !is_later(since));
                 is_there(&away.place) && is_later(away.when) && is_since
             })
+    }
+
+    /// What can have undone other changes: `git checkout -- a.ts` when it is not
+    /// known what git has of the file.
+    fn git_undoing(&self) -> Vec<&Change> {
+        let changes = self.changes.iter();
+        changes
+            .filter(|change| change.undoes.is_some() || change.restored.is_some())
+            .collect()
+    }
+
+    /// Whether `change` is there no more, as far as the record tells.
+    pub(super) fn can_be_gone(&self, change: &Change) -> bool {
+        self.can_be_undone(change, change.when, &self.git_undoing())
+    }
+
+    /// [`Self::can_be_gone`], of the edit `seq` of the file with this index on
+    /// the card.
+    pub fn can_be_undone_since(&self, file: usize, seq: u32) -> bool {
+        let is_it = |change: &&Change| change.file == Some(file) && change.when.seq == seq;
+        match self.changes.iter().find(is_it) {
+            Some(change) => self.can_be_gone(change),
+            None => self.turned.iter().any(|change| is_it(&change)),
+        }
     }
 
     /// The files on the card that were edited after the runs of the command
@@ -319,9 +390,7 @@ impl Work {
         let Some(run) = self.runs.iter().rfind(|run| run.command == command) else {
             return Vec::new();
         };
-        // `git checkout -- a.ts` when it is not known what git has of the file.
-        let can_undo = |change: &&Change| change.undoes.is_some() || change.restored.is_some();
-        let undoing: Vec<&Change> = self.changes.iter().filter(can_undo).collect();
+        let undoing = self.git_undoing();
         let after = self.changes.iter();
         let after = after.filter(|change| {
             // It can have undone something that was done since then.

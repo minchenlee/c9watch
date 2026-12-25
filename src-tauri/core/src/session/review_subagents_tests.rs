@@ -130,7 +130,7 @@ fn what_a_subagent_did_counts_in_the_order_it_happened() {
             vec![ran(10, OK, "c1"), helper()],
             vec![command(30, "git merge feature", OK, "s1")],
             &[],
-            "No flags. The last test run passed, but `git merge feature` changed files after it.",
+            "No flags. The last test run passed, but `git merge feature` ran after it and may have changed files.",
         ),
     ] {
         let subagents = [subagent("a1", record(FOLDER, by_subagent))];
@@ -258,7 +258,7 @@ fn a_run_in_another_checkout_says_nothing_about_the_work() {
     assert_eq!(kinds(&fails_there), []);
     assert_eq!(
         fails_there.verdict.text,
-        "No flags. The last test run passed, but a later one failed in another folder (`npm test`)."
+        "No flags. The last test run on the work passed, but a later one failed in another folder (`npm test`)."
     );
     // It goes to the main agent's files for the tests.
     let tests_here = |status: ActivityStatus| {
@@ -335,7 +335,7 @@ fn work_in_a_worktree_of_its_own_is_tested_too() {
         ),
         (
             &[edited, "ok npm test", "a1: ok sed -i s/a/b/ src/calc.ts"],
-            "`sed -i s/a/b/ src/calc.ts` changed files after it",
+            "`sed -i s/a/b/ src/calc.ts` ran after it and may have changed files",
         ),
         (&[edited, "ok npm test", "a1: edit README.md"], PASSED),
         (&[edited, "ok npm test", own_edit, own_pass], PASSED),
@@ -518,6 +518,18 @@ fn a_subagent_without_a_record_may_have_done_anything() {
     assert_eq!(
         review.verdict.text,
         "No flags. The last test run failed, but a subagent whose record is not there ran after it and may have run the tests again."
+    );
+    // At the same time, by a script that is not known.
+    let main = vec![
+        edited(5, CODE, "e1"),
+        started(6, Some(60), "a1"),
+        ran(10, FAILED, "c1"),
+    ];
+    let script = record(FOLDER, vec![command(10, "please test", OK, "s1")]);
+    let review = card_of(main_agent(main), &[subagent("a1", script)]);
+    assert_eq!(
+        review.verdict.text,
+        "No flags. The last test run failed, but `please test` ran at the same time and may have run the tests again."
     );
 }
 

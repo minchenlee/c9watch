@@ -225,10 +225,22 @@ fn shown(segment: &Segment) -> String {
     shown_words(&words)
 }
 
-/// The words of a command as the card shows them in a sentence.
+/// The words of a command as the card shows them in a sentence, where they are
+/// between backticks.
 pub(super) fn shown_words(words: &[String]) -> String {
-    let text = words.join(" ");
-    truncate_chars(text.lines().next().unwrap_or_default(), SHOWN_MAX_CHARS)
+    let text = words.join(" ").replace('`', "'");
+    let text = text.trim_end();
+    let shown = truncate_chars(text.lines().next().unwrap_or_default(), SHOWN_MAX_CHARS);
+    match shown.len() == text.len() {
+        true => shown,
+        false => format!("{}…", shown.trim_end()),
+    }
+}
+
+/// A whole command, which can have several lines, in a sentence.
+pub(super) fn on_one_line(command: &str) -> String {
+    let words: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+    shown_words(&words)
 }
 
 /// What `command`, which the code of another one starts, does besides its
@@ -1258,8 +1270,9 @@ mod tests {
             "python3 -c 'import os\nos.remove(\"{}\")'",
             "a".repeat(90)
         ));
-        assert_eq!(shown.as_deref(), Some("python3 -c import os"));
+        assert_eq!(shown.as_deref(), Some("python3 -c import os…"));
         let shown = text(&format!("./gen.sh {}", "a".repeat(90))).unwrap();
-        assert_eq!(shown.chars().count(), SHOWN_MAX_CHARS);
+        assert_eq!(shown.chars().count(), SHOWN_MAX_CHARS + 1);
+        assert!(shown.ends_with("a…"), "{shown}");
     }
 }

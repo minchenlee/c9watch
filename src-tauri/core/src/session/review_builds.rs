@@ -66,7 +66,7 @@ pub(super) fn builds(
                 words: launched(&part.words).unwrap_or(&part.words).to_vec(),
                 folder: works_in(&part.words, placed[at].folder.as_deref(), home),
                 before: at + 1..at + 1 + after.count(),
-                has_worked: run.is_some() || has_worked(segments, at, is_ok) == Some(true),
+                has_worked: run.is_some() || has_worked(segments, runs, at, is_ok) == Some(true),
             })
         })
         .collect()

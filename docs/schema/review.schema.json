@@ -395,6 +395,10 @@
             },
             "lastCheck": {
               "$ref": "#/$defs/run"
+            },
+            "testsElsewhere": {
+              "const": true,
+              "description": "Tests ran, and none that is known to have run on the work: in another checkout, or on another version of the code. There is no `lastTest` then; left out otherwise."
             }
           }
         },

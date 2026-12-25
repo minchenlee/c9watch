@@ -23,6 +23,8 @@ test('a run whose own exit status is 0 can have failed', () => {
   assert.equal(missingAfter({ title: 'Claimed success after a failing test run' }), 'no passing test run after');
   assert.equal(missingAfter({ title: 'Ended after a failing check' }), 'no passing check after');
   assert.equal(missingAfter({ title: 'A failing test run was not run again' }), 'not run again');
+  assert.equal(missingAfter({ title: 'A failing test run was not run again on the work' }), 'not run again on the work');
+  assert.equal(missingAfter({ title: 'Ended after a failing check' }), 'no passing check after');
 });
 
 test('passed is for runs, ok for other commands', () => {
@@ -53,8 +55,8 @@ test('the timeline does not call a run a success that the card does not', () => 
 
 test('the sentence of the card quotes commands as code and does not repeat its label', () => {
   const parts = (text) => verdictParts(text).map(({ text, code }) => (code ? { code: text } : text));
-  assert.deepEqual(parts('No flags. The last test run passed, but `git pull` changed files after it.'), [
-    'The last test run passed, but ', { code: 'git pull' }, ' changed files after it.'
+  assert.deepEqual(parts('No flags. The last test run passed, but `git pull` ran after it and may have changed files.'), [
+    'The last test run passed, but ', { code: 'git pull' }, ' ran after it and may have changed files.'
   ]);
   assert.deepEqual(parts('No flags. The last test run passed after the last code edit.'), ['The last test run passed after the last code edit.']);
   assert.deepEqual(parts('No flags.'), ['No flags.']);
@@ -82,7 +84,8 @@ test('only what the card flags is in color', () => {
 test('the last run is the last test run, else the last check', () => {
   const card = (facts) => ({ facts });
   const passed = { status: 'ok', result: 'passed', editedAfter: 0 };
-  assert.deepEqual(lastRunText(card({})), { run: null, label: 'Last test run', text: 'none', tone: 'none' });
+  assert.deepEqual(lastRunText(card({})), { run: null, label: 'Last test run', text: 'none known', tone: 'none' });
+  assert.equal(lastRunText(card({ testsElsewhere: true })).text, 'none known on the work');
   assert.deepEqual(lastRunText(card({ lastCheck: passed })), { run: passed, label: 'Last check', text: 'passed', tone: 'ok' });
   const failed = { status: 'ok', result: 'failed', editedAfter: 2 };
   assert.deepEqual(lastRunText(card({ lastTest: failed, lastCheck: passed })), { run: failed, label: 'Last test run', text: 'failed', tone: 'bad' });

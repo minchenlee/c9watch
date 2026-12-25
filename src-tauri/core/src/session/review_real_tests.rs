@@ -26,7 +26,7 @@ test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
     // The tool can have run them on another machine.
     check(&[(
         &["edit crates/ledger/src/moves.rs", step],
-        "an earlier one failed (`S=/tmp/scratch/s1 && cp crates/ledger/src/moves.rs $S/moves.`) \
+        "an earlier one failed (`S=/tmp/scratch/s1 && cp crates/ledger/src/moves.rs $S/moves.…`) \
          on code that was changed back since, and it was not run again in the same way",
     )]);
 }
@@ -58,7 +58,7 @@ Ran 28 tests in 8.046s
 OK"#;
     check(&[(
         &[step],
-        "only selected tests ran after `cp dispatch bin-new/` ran",
+        "the record shows only selected tests after `cp dispatch bin-new/` ran",
     )]);
 }
 
@@ -101,7 +101,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
             tested,
         ],
         // The manifest that says which package the file is in is gone.
-        "only selected tests ran after `.worktrees/fix7/engine/core/src/gate.rs` was edited",
+        "the record shows only selected tests on the work after `.worktrees/fix7/engine/core/src/gate.rs` was edited",
     )]);
 }
 
@@ -117,14 +117,14 @@ python3 -B -m unittest test_notice.PinTests 2>&1 | grep -A10 "^FAIL\|^OK\|Error"
     let all = "ok queuectl run --who board-lane -- python3 -B -m unittest test_notice 2>&1 | tail -3 => Ran 318 tests in 141.660s\n\nOK (skipped=6)";
     check(&[(
         &[chosen, all],
-        "only selected tests ran after `python3 -` ran",
+        "the record shows only selected tests after `python3 -` ran",
     )]);
     let failed = "ok queuectl run --who ui-lane --pool default -- node node_modules/@playwright/test/cli.js test 2>&1 | tail -8 =>   1 failed\n    test/e2e/panel.spec.js:41:1 > check 2\n  3 skipped\n  38 passed (3.1m)";
     let again = "ok queuectl run --who ui-lane --pool default -- node node_modules/@playwright/test/cli.js test test/e2e/panel.spec.js -g \"check 2\" --repeat-each 3 2>&1 | tail -4 =>   ✓  5 [chromium] › test/e2e/panel.spec.js:41:1 › check 2 (12.4s)\n  ✓  6 [chromium] › test/e2e/panel.spec.js:41:1 › check 2 (11.9s)\n\n  6 passed (58.3s)";
     check(&[(
         &["edit src/a.ts", failed, again],
         // It ran them three times, which is more than the first run did.
-        "an earlier one failed (`queuectl run --who ui-lane --pool default -- node node_modul`), \
+        "an earlier one failed (`queuectl run --who ui-lane --pool default -- node node_modul…`), \
          and it was not run again in the same way",
     )]);
     assert_eq!(

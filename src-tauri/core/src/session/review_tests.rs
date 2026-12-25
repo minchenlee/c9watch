@@ -28,6 +28,10 @@ mod suites;
 #[path = "review_real_tests.rs"]
 mod real;
 
+#[cfg(test)]
+#[path = "review_words_tests.rs"]
+mod words;
+
 /// The card of a record that an extractor read, with the built-in danger
 /// rules.
 fn card(provider: SessionProvider, raw: RawActivity, home: Option<&Path>) -> SessionReview {
@@ -354,7 +358,7 @@ fn a_run_without_the_changes_says_nothing_about_them() {
         assert_eq!(kinds(&review), [], "{commands:?}");
         assert_eq!(
             review.verdict.text,
-            "No flags. The last test run passed, but `git pull --rebase` changed files after it."
+            "No flags. The last test run passed, but `git pull --rebase` ran after it and may have changed files."
         );
     }
 }
@@ -466,6 +470,7 @@ fn which_files_need_no_test() {
         "public/icons/a.svg",
         // Settings of the person, and of what the tests do not run.
         "/Users/dev/.zshrc",
+        "/Users/dev/try.py",
         "/Users/dev/.config/ghostty/config",
         "/Users/dev/.claude/settings.json",
         "/Users/dev/.claude/hooks/notify.py",
@@ -500,19 +505,20 @@ fn which_files_need_no_test() {
         ".claude/hooks/check.py",
         ".github/scripts/release.js",
         "/Users/dev/other/src/a.rs",
-        "/Users/dev/notes.py",
         "/Users/dev/.codex/worktrees/1a2b/app/src/a.rs",
         "/Users/dev/Library/Mobile Documents/app/src/a.rs",
     ] {
         assert!(!needs_none(path), "{path}");
     }
-    // A project in a temporary folder, and one in a folder with settings.
-    for (root, home) in [
-        ("/tmp/app", None),
-        ("/Users/dev/.config/tool", Some(Path::new(HOME))),
+    // A project in a temporary folder, one in a folder with settings, and one
+    // that is all of the home folder.
+    for (root, path, home) in [
+        ("/tmp/app", "src/a.rs", None),
+        ("/Users/dev/.config/tool", "src/a.rs", Some(Path::new(HOME))),
+        (HOME, "try.py", Some(Path::new(HOME))),
     ] {
         let root = Path::new(root);
-        let path = root.join("src/a.rs");
+        let path = root.join(path);
         assert!(!needs_no_test(&path, Some(root), home), "{path:?}");
     }
 }
@@ -1748,8 +1754,7 @@ fn a_file_that_changed_on_disk_after_the_tests_is_not_tested() {
     write("src/other.rs", 61);
     write("README.md", 10);
     write("Cargo.lock", 10);
-    let passed =
-        "No flags. The last check passed; the record shows no change of the project's files.";
+    let passed = "No flags. The last check passed; the record shows no edit of the project's code.";
     assert_eq!(says(), passed);
     write("src/other.rs", 30);
     let text = says();

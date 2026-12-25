@@ -17,6 +17,7 @@
 
 use super::review::{CheckKind, RunResult};
 use super::review_runners::{commands_in, may_be_run, run_at, Found};
+use super::review_unseen::can_speak_of_tests;
 use super::shell::{
     is_assignment, program_at, program_name, steps, Group, Part, RedirectKind, Segment, Step, BOTH,
 };
@@ -135,6 +136,14 @@ impl Went {
         !matches!(self, Self::Unknown(..))
     }
 
+    /// Whether something that it printed shows that it ran.
+    pub(super) fn has_printed(&self) -> bool {
+        matches!(
+            self,
+            Self::Passed(Some(_)) | Self::NoTests(_, Some(_)) | Self::Failed(Some(_))
+        )
+    }
+
     /// Fills in the line of `other` when both went the same way.
     fn or_line_of(self, other: Self) -> Self {
         match (self, other) {
@@ -225,9 +234,13 @@ impl RunOutcome {
     fn joined(self, other: Self, join: fn(Went, Went) -> Went) -> Self {
         let runs = self.runs.iter().zip(&other.runs);
         let runs = runs.map(|(run, other)| EachRun {
+            at: run.at,
+            kind: match other.kind {
+                CheckKind::Test => other.kind,
+                CheckKind::Check => run.kind,
+            },
             went: join(run.went.clone(), other.went.clone()),
             summaries: run.summaries.joined(&other.summaries),
-            ..*run
         });
         Self::of(runs.collect()).unwrap_or(self)
     }
@@ -269,6 +282,13 @@ const NOT_STARTED: &str = "did not start";
 const STOPPED: &str = "stopped before its end";
 const REFUSED: &str = "did not run";
 
+/// Whether the record leaves open how a run ended whose result is unknown
+/// for this reason. With each other one it says something of that: the run
+/// was stopped, or a loop ran the tests more than once.
+pub(super) fn is_end_open(because: &str) -> bool {
+    [PIPED, OR_AFTER, MORE_AFTER, BACKGROUND].contains(&because)
+}
+
 /// Why the exit status of a test or check command does not tell whether
 /// the tests passed, if it does not: the run is piped into another
 /// command, followed by `||`, `;` or `&`, or put in the background.
@@ -304,12 +324,22 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
         .enumerate()
         .filter_map(|(at, segment)| Some((at, run_at(segment)?)))
         .collect();
+    // Which of several scripts ran the tests, the output does not say.
+    let scripts = runs.iter().filter(|(_, run)| run.runner.is_script());
+    let has_one_script = scripts.count() == 1;
     let each = |summaries: &[Summaries], went: &dyn Fn(usize) -> Went| {
-        let runs = runs.iter().enumerate().map(|(index, (at, run))| EachRun {
-            at: *at,
-            kind: run.kind,
-            went: went(index),
-            summaries: summaries.get(index).cloned().unwrap_or_default(),
+        let runs = runs.iter().enumerate().map(|(index, (at, run))| {
+            let summaries = summaries.get(index).cloned().unwrap_or_default();
+            EachRun {
+                at: *at,
+                // `./check.sh` can run the tests too.
+                kind: match has_one_script && summaries.have_tests() {
+                    true => CheckKind::Test,
+                    false => run.kind,
+                },
+                went: went(index),
+                summaries,
+            }
         });
         RunOutcome::of(runs.collect())
     };
@@ -1067,6 +1097,24 @@ impl<'a> Record<'a> {
         (start, end.max(start))
     }
 
+    /// Whether other commands, which are none of `runs`, can have printed
+    /// lines about tests before those of the one at `at`, and after them.
+    fn others(&self, at: usize, runs: &[(usize, Found)]) -> (bool, bool) {
+        let lines = self.lines_of(at);
+        let is_run = |other: usize| runs.iter().any(|(run, _)| *run == other);
+        let is_one = |other: usize| {
+            let segment = &self.segments[other];
+            let place = self.places[other].as_ref();
+            let place = place.filter(|place| !place.reads_pipe);
+            !is_run(other)
+                && can_speak_of_tests(segment)
+                && place.is_some_and(|place| self.view(place, segment).is_some())
+                && self.lines_of(other) == lines
+        };
+        let after = at + 1..self.segments.len();
+        ((0..at).any(is_one), after.into_iter().any(is_one))
+    }
+
     /// Whether what cut the start of the output of the run at `at` cut that
     /// of another run, or another round of its loop, with it.
     fn is_joint(&self, at: usize, shown_at: usize, runs: &[(usize, Found)]) -> bool {
@@ -1153,6 +1201,7 @@ impl<'a> Record<'a> {
                 strict: found.strict,
                 words: words.clone(),
                 folders: self.folders(*at),
+                others: self.others(shown_at, runs),
             };
             match parts.iter_mut().find(|(part, _)| *part == lines) {
                 Some((_, runs)) => runs.push((index, run)),

@@ -239,7 +239,8 @@ impl KnownTests {
             let own = own.map(copy).unwrap_or_default();
             return self.put(to, own, can_replace);
         }
-        let there = self.0.iter().filter(|(_, file)| !file.is_gone);
+        let there = self.0.iter();
+        let there = there.filter(|(path, file)| !file.is_gone && is_inside(path, from));
         let inside = there.filter_map(|(path, file)| {
             let inner = path.strip_prefix(from).ok()?;
             Some((to.join(inner), copy(file)))
@@ -796,6 +797,7 @@ impl Work {
             let is_taken = self.is_failing_at(change.when.order(), path)
                 && !are_moved
                 && !self.changes[index + 1..].iter().any(is_back)
+                && !self.can_be_gone(change)
                 && !self.are_elsewhere(path);
             is_taken.then_some((change.when.seq, path, is_there))
         });

@@ -38,7 +38,7 @@
 
 use super::activity::{is_true, message_text, str_field};
 use crate::session::activity::{ActivityStatus, CommandFacts};
-use crate::session::git_output::{git_said, missing_files, not_there};
+use crate::session::git_output::{git_said, missing_files, no_script, not_there};
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
 use crate::session::review_unseen::{says_failed, shows_tests};
 use crate::session::subagents::extract_tag;
@@ -196,6 +196,7 @@ impl<'a> BashResult<'a> {
             background: self.ended == Ended::Background,
             git: git_said(command, &self.output),
             not_there: not_there(command, &self.output),
+            no_script: no_script(&self.output),
             missing: missing_files(&self.output),
             shows_tests: shows_tests(command, &self.output),
             says_failed: says_failed(command, &self.output),

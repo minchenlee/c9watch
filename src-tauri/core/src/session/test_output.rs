@@ -89,7 +89,7 @@ pub(crate) enum Runner {
 }
 
 impl Runner {
-    fn is_script(self) -> bool {
+    pub(crate) fn is_script(self) -> bool {
         matches!(self, Self::Script | Self::Yarn)
     }
 
@@ -426,6 +426,7 @@ const RULES: &[Rule] = &[
         r"^error: (?:Exited with|fatalError|terminated|build had)|\.swift:[0-9]+(?::[0-9]+)?: error: ",
     ),
     rule(R::Xcode, Pass, r"^\*\* TEST (?:EXECUTE )?SUCCEEDED \*\*"),
+    rule(R::Xcode, OneFail, r"^Test Case '.+' failed \("),
     rule(
         R::Xcode,
         Fail,
@@ -866,6 +867,9 @@ pub(crate) struct Run {
     pub words: Vec<String>,
     /// Where the command goes before it (`cd web && …`).
     pub folders: Vec<String>,
+    /// Before its lines there can be some about other tests, and after them:
+    /// `npm test; cat old.log`.
+    pub others: (bool, bool),
 }
 
 /// What the output says about a run.
@@ -877,7 +881,7 @@ pub(crate) enum Said {
     /// It looks passed, but the lines may leave out that it failed.
     Unclear(String),
     /// It looks passed, but before that a part of it failed, as the line
-    /// says.
+    /// says. That line can also be of something else that the command printed.
     PartFailed(String),
     Failed {
         line: String,
@@ -902,7 +906,8 @@ pub(crate) enum By {
     /// A test runner, of its own tests.
     Tests,
     Check,
-    /// The program that started the script: `npm error …`, `make: *** …`.
+    /// The program that started the script: `npm error …`, `make: *** …`. Also
+    /// a line that need not be of the tests: `npm test && cat old.log`.
     Wrapper,
 }
 
@@ -921,16 +926,42 @@ struct Report {
     count: u32,
     /// The line before it where a part of the script failed.
     after_failure: Option<usize>,
+    /// For a pass: that of one of several parts.
+    is_part: bool,
+    /// It is no summary, but a line that names one failed test.
+    is_one: bool,
 }
 
 impl Report {
-    fn failed_by(&self) -> By {
+    /// What says that `run` failed.
+    fn failed_by(&self, run: &Run) -> By {
         match self.runner {
             R::Script | R::Yarn => By::Wrapper,
-            R::Coverage => By::Check,
-            runner if runner.is_check() => By::Check,
+            runner if runner.is_check() || runner == R::Coverage => By::Check,
+            _ if run.runner.is_script() && self.is_one => By::Wrapper,
             _ => By::Tests,
         }
+    }
+
+    /// Whether it is the summary of a tool that runs tests.
+    fn is_of_tests(&self) -> bool {
+        let is_other = self.runner.is_check() || self.runner.is_script();
+        !is_other && self.runner != R::Coverage && !self.is_one
+    }
+
+    /// Whether it says that all the tests passed, and can be of `run`.
+    fn is_whole_pass_of(&self, run: &Run) -> bool {
+        self.passed && !self.is_part && self.is_of_tests() && run.can_print(self)
+    }
+
+    /// Whether it says that tests failed, and can be of something else than
+    /// `run`, as that has a summary of its own.
+    fn can_be_of_others(&self, run: &Run, reports: &[Self]) -> bool {
+        let (before, after) = run.others;
+        let is_beside =
+            |pass: &Self| (after && pass.end < self.line) || (before && pass.line > self.end);
+        let mut passes = reports.iter().filter(|other| other.is_whole_pass_of(run));
+        !self.runner.is_script() && passes.any(is_beside)
     }
 }
 
@@ -1021,6 +1052,7 @@ pub(crate) fn said_at_end(output: &str) -> Option<Said> {
         strict: false,
         words: Vec::new(),
         folders: Vec::new(),
+        others: (false, false),
     };
     read(&clean_lines(&output[start..]), &[run]).pop()?
 }
@@ -1052,6 +1084,11 @@ pub(crate) struct Count {
 }
 
 impl Summaries {
+    /// Whether a script, which can run anything, ran tests: their tool says so.
+    pub(crate) fn have_tests(&self) -> bool {
+        self.ran != Some(0) && self.tools.iter().any(|tool| tool.has_own_tests())
+    }
+
     /// Whether fewer tests ran than `before`, or there are fewer. Not when
     /// that is not known.
     pub(crate) fn has_fewer(&self, before: &Self) -> bool {
@@ -1228,14 +1265,16 @@ fn said(lines: &[String], runs: &[Run], reports: &[Report]) -> Vec<Option<Said>>
         // Of the parts of a run, those with tests may be cut.
         let in_parts = matches!(report.runner, R::CargoTest | R::Go | R::Dotnet);
         let is_part = in_parts && (view.start_cut || !view.filters.is_empty());
-        if !report.passed {
+        if !report.passed && report.can_be_of_others(run, reports) {
+            Said::PartFailed(line)
+        } else if !report.passed {
             let is_later_pass = |later: &Report| {
                 let is_own = !later.runner.is_check() && run.can_print(later);
                 is_own && later.passed && later.line > report.end
             };
             Said::Failed {
                 line,
-                by: report.failed_by(),
+                by: report.failed_by(run),
                 then_passed: runs.len() == 1 && run.times == 1 && reports.iter().any(is_later_pass),
             }
         } else if let Some(at) = report.after_failure.filter(|_| runs.len() == 1) {
@@ -1280,9 +1319,9 @@ fn said(lines: &[String], runs: &[Run], reports: &[Report]) -> Vec<Option<Said>>
                 .or_else(|| runs.iter().position(|run| run.can_print(report)));
             // What the tests say of themselves comes first.
             let is_better = |run: usize| match &out[run] {
-                None => true,
+                None | Some(Said::PartFailed(_)) => true,
                 Some(Said::Failed { by, .. }) => {
-                    *by != By::Tests && report.failed_by() == By::Tests
+                    *by != By::Tests && report.failed_by(&runs[run]) == By::Tests
                 }
                 Some(_) => false,
             };
@@ -1490,6 +1529,17 @@ fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
         reports.extend(reports_of(runner, &own, lines, &views));
     }
     let is_own = |runner: Runner| runs.iter().any(|run| run.runner == runner);
+    // A test can print the line of another tool that failed.
+    let summaries: Vec<(Runner, bool)> = reports
+        .iter()
+        .filter(|report| report.is_of_tests())
+        .map(|report| (report.runner, report.is_part))
+        .collect();
+    reports.retain(|report| {
+        let knows_better =
+            |(runner, is_part): &(Runner, bool)| !is_part || *runner != report.runner;
+        !report.is_one || is_own(report.runner) || !summaries.iter().any(knows_better)
+    });
     // A line that fits the rules of two runners (`error: could not
     // compile`) is that of the one that ran, or ran first.
     reports.sort_by_key(|report| {
@@ -2141,16 +2191,20 @@ fn is_silent_pass(lines: &[String], run: &Run) -> bool {
 }
 
 /// A line of a script of the project about its own tests, which failed: `FAIL
-/// menu: 5 links, expected 4`, `1 of 812 checks FAILED`. Not `3 of 10 uploads
-/// failed`.
+/// menu: 5 links, expected 4`, `1 of 812 checks FAILED`, `1 failed, 4 passed`.
+/// Not `3 of 10 uploads failed` or `3 failed, 9 done`.
 static FAILED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
         r"(?x) ^\W*(?:FAIL|FAILED|FAILURE)(?:[:\ ]|\W*$)
         | (?i) ^\W*[1-9][0-9]*(?:\ of\ [0-9]+)?\ 
             (?: (?:[a-z0-9-]+\ )?
                 (?:tests?|checks?|specs?|suites?|cases?|examples?|scenarios?|assertions?|steps?)\ 
-            )?
-            (?:failed|failing|failures?)(?:,|\W*$)",
+                (?:failed|failing|failures?)(?:,|\W*$)
+              | (?:failed|failing|failures?)
+                (?: \W*$
+                  | ,\ [0-9]+\ (?:tests?\ |checks?\ )?(?:ok|pass(?:ed|es|ing)?|skipped|total)\b
+                )
+            )",
     )
 });
 
@@ -2187,10 +2241,14 @@ fn by_its_words(lines: &[String], run: &Run) -> Option<Said> {
     });
     let view = &run.view;
     if let Some(line) = lines.iter().rev().find(|line| FAILED.is_match(line)) {
-        return Some(Said::Failed {
-            line: shown(line),
-            by: By::Wrapper,
-            then_passed: false,
+        let line = shown(line);
+        return Some(match run.others.1 {
+            true => Said::PartFailed(line),
+            false => Said::Failed {
+                line,
+                by: By::Wrapper,
+                then_passed: false,
+            },
         });
     }
     let last = lines.iter().rev().find(|line| !line.is_empty())?;
@@ -2224,6 +2282,8 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         doubtful: passed && views.iter().any(|view| view.opaque),
         count: 1,
         after_failure: None,
+        is_part: passed && found.mark == Mark::PartPass,
+        is_one: !passed && found.mark == Mark::OneFail,
     };
     // A failure that would come after the lines, or that a filter leaves
     // out, may be missing.
@@ -2237,13 +2297,16 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         .filter(|f| matches!(f.mark, Mark::Fail | Mark::WeakFail | Mark::Crash))
         .map(|f| report(f, false))
         .collect();
-    if out.is_empty() {
-        // A summary after it knows better: a test can print such a line.
-        let whole = |f: &&&Found| matches!(f.mark, Mark::First | Mark::Second);
-        let whole = own.iter().filter(whole).map(|f| f.line).max();
-        let is_last = |f: &&&Found| f.mark == Mark::OneFail && whole.is_none_or(|at| at < f.line);
-        let failed = own.iter().find(is_last);
-        out.extend(failed.map(|f| report(f, false)));
+    // A test can print such a line too, and a summary of all knows better.
+    let is_whole = |f: &&Found| match runner {
+        // One for each test binary, and for each suite.
+        R::CargoTest | R::Swift => false,
+        R::Vitest | R::Jest => f.mark == Mark::First,
+        _ => matches!(f.mark, Mark::Pass | Mark::First),
+    };
+    let one = |f: &&&Found| f.mark == Mark::OneFail;
+    if out.is_empty() && !own.iter().any(is_whole) {
+        out.extend(own.iter().find(one).map(|f| report(f, false)));
     }
     if matches!(runner, R::Vitest | R::Jest) {
         // `Test Files  1 failed` and, below it, `Tests  2 failed` are one
@@ -2511,6 +2574,12 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
             }
         }
         _ => {}
+    }
+    // After the summary it is of another run, or of an old log.
+    if let Some(last) = own.iter().filter(one).map(|f| f.line).max() {
+        for report in &mut out {
+            report.doubtful |= report.passed && report.end < last;
+        }
     }
     out
 }

@@ -10,7 +10,7 @@ const EDITED: &str =
 const BACK: &str = "a later one failed (`npm test`) on code that was changed back since";
 /// It is not known whether it is.
 const NOT_KNOWN: &str =
-    "one after it failed (`npm test`), and the record does not show on which changes";
+    "a later one failed (`npm test`), and the record does not show on which changes";
 
 /// Checks what the card says after the code was tested, broken with the first
 /// of the steps, seen to fail, and put back with the second.
@@ -93,7 +93,7 @@ fn a_copy_that_comes_back() {
         (
             "ok cp src/a.ts /tmp/a.ts; sed -i 's/a/b/' src/a.ts",
             "failed npm test || cp /tmp/a.ts src/a.ts =>  Tests  1 failed | 4 passed (5)",
-            "one after it failed (`npm test || cp /tmp/a.ts src/a.ts`), and the record does not show on which changes",
+            "a later one failed (`npm test || cp /tmp/a.ts src/a.ts`), and the record does not show on which changes",
         ),
     ]);
 }
@@ -342,13 +342,13 @@ fn a_run_that_passed_before_the_code_was_put_back() {
     check(&[
         (
             &["edit src/a.ts", broken, "ok npm test", back],
-            "what `sed -i s/a/b/ src/a.ts` changed was changed back after it",
+            "what `sed -i s/a/b/ src/a.ts` may have changed was changed back after it",
         ),
         (&["edit src/a.ts", more, "ok npm test", less], EDITED),
         // It passed before too, and that run is the last one of the work.
         (
             &["edit src/a.ts", "ok npm test", broken, "ok npm test", back],
-            "`sed -i s/a/b/ src/a.ts` changed files after it, which were changed back since",
+            "`sed -i s/a/b/ src/a.ts` ran after it, and what it may have changed was changed back",
         ),
         (
             &["edit src/a.ts", "ok npm test", more, "ok npm test", less],
@@ -372,7 +372,7 @@ fn a_run_that_passed_before_the_code_was_put_back() {
                 less,
                 "ok npx vitest run a.test.ts",
             ],
-            "only selected tests ran after `src/b.ts` was changed back",
+            "the record shows only selected tests after `src/b.ts` was changed back",
         ),
         (
             &[
@@ -382,7 +382,7 @@ fn a_run_that_passed_before_the_code_was_put_back() {
                 back,
                 "ok npx vitest run a.test.ts",
             ],
-            "only selected tests ran after what `sed -i s/a/b/ src/a.ts` changed was changed back",
+            "the record shows only selected tests after what `sed -i s/a/b/ src/a.ts` may have changed was changed back",
         ),
     ]);
 }
@@ -400,7 +400,7 @@ fn an_edit_that_can_be_undone() {
     for (steps, expected) in [
         (
             &[edited, "ok git checkout -- src/b.ts"][..],
-            "`git checkout -- src/b.ts` changed files after it",
+            "`git checkout -- src/b.ts` ran after it and may have changed files",
         ),
         (
             &[edited, "ok git checkout -- src"],
@@ -415,7 +415,7 @@ fn an_edit_that_can_be_undone() {
         (&["ok git checkout -- src/b.ts", edited], EDITED),
         (
             &[edited, "ok git stash"],
-            "the changes were put away (`git stash`) and not brought back",
+            "changes may have been put away (`git stash`), and the record does not show that they were brought back",
         ),
         (&[edited, "ok git stash", "ok git stash pop"], EDITED),
         (
@@ -424,7 +424,7 @@ fn an_edit_that_can_be_undone() {
         ),
         (
             &[edited, "ok sed -i 's/a - 1/a + 1/' src/b.ts"],
-            "`sed -i s/a - 1/a + 1/ src/b.ts` changed files after it",
+            "`sed -i s/a - 1/a + 1/ src/b.ts` ran after it and may have changed files",
         ),
         (
             &["ok sed -i 's/a - 1/a + 1/' src/b.ts", edited],
@@ -442,7 +442,7 @@ fn an_edit_that_can_be_undone() {
     assert_eq!(after(&[]), EDITED);
     assert_eq!(
         after(&["ok git stash"]),
-        "the changes were put away (`git stash`) and not brought back"
+        "changes may have been put away (`git stash`), and the record does not show that they were brought back"
     );
     let sed = "ok sed -i 's/a - 1/a + 1/' src/b.ts";
     assert_eq!(says(&[sed, "ok npm test", edited]), EDITED);

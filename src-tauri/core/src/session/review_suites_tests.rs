@@ -73,7 +73,7 @@ fn a_check_that_passed_and_shows_no_tests() {
                 "edit src/a.ts",
                 "ok npm run check",
             ],
-            "`npm run verify` did not run again after `src/a.ts` was edited",
+            "`src/a.ts` was edited after it, and the record does not show whether `npm run check` tested that",
         ),
         // A linter says `1 error` as Bun does.
         (
@@ -454,7 +454,7 @@ fn two_suites_in_one_command() {
     );
     assert_eq!(
         after(&[&page]),
-        "only `test:e2e` ran after `src/a.ts` was edited"
+        "the record shows only the tests of `test:e2e` after `src/a.ts` was edited"
     );
 }
 
@@ -466,19 +466,19 @@ fn a_run_of_some_suites() {
             "src/a.ts",
             "ok npm run test:unit",
             "ok npm run test:e2e",
-            "only `test:e2e` ran after `src/a.ts` was edited",
+            "the record shows only the tests of `test:e2e` after `src/a.ts` was edited",
         ),
         (
             "src/a.ts",
             "ok npx vitest run test/e2e",
             "ok npx vitest run test/unit",
-            "only selected tests ran after `src/a.ts` was edited",
+            "the record shows only selected tests after `src/a.ts` was edited",
         ),
         (
             "a.py",
             "ok pytest tests/integration",
             "ok pytest tests/unit",
-            "only selected tests ran after `a.py` was edited",
+            "the record shows only selected tests after `a.py` was edited",
         ),
     ] {
         let edited = format!("edit {file}");

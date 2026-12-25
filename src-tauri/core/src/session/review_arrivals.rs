@@ -17,10 +17,11 @@
 
 use super::super::review::{is_inside, is_same};
 use super::super::shell_edits::From;
+use super::copies::is_written_over;
 use super::lost_tests::{Removed, TestChange};
 use super::undone::Versions;
 use super::{At, Change, Kind, Place, Ran, Reader, When};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -36,7 +37,7 @@ pub(super) struct Arrival {
 }
 
 /// The branches that are known to be in each checkout.
-pub(super) struct Branches(HashMap<PathBuf, Vec<String>>);
+pub(super) struct Branches(BTreeMap<PathBuf, Vec<String>>);
 
 /// What a command brings from another checkout, which its text names.
 #[derive(Debug, Clone, Copy)]
@@ -176,10 +177,21 @@ fn is_copied_to(path: &Path, from: &Path, to: &Path, there: &Path) -> bool {
         true => way,
         false => way.join(inner),
     })
-    .any(|way| way == there)
+    .any(|way| is_same(&way, there))
 }
 
 impl Change {
+    /// Whether it came from another checkout, and git has no commit of it here.
+    pub(super) fn is_uncommitted(&self) -> bool {
+        let origin = self.origin.as_ref();
+        origin.is_some_and(|origin| origin.kept != Kept::Committed)
+    }
+
+    /// Whether it came to the checkout `there`.
+    fn has_come_to(&self, there: &Path) -> bool {
+        self.came.iter().any(|(_, to)| is_same(to, there))
+    }
+
     /// Whether it came to another checkout after `when`.
     pub(super) fn came_after(&self, when: When) -> bool {
         self.came.iter().any(|(at, _)| *at > when.order())
@@ -205,6 +217,7 @@ impl Reader<'_> {
             return;
         };
         let brought = way.brought;
+        let is_first = !self.arrived.contains(to);
         let at = (way.when.order(), to.to_path_buf());
         for from in self.branches.named_in(command, to) {
             let versions = &self.versions;
@@ -231,13 +244,16 @@ impl Reader<'_> {
                 }
                 Brought::ChangesOf(files) => is_in(change, files),
             };
-            let own = self.changes.iter_mut();
-            let own = own.filter(|change| is_there(&change.place) && is_brought(change));
+            let own = self.changes.iter_mut().filter(|change| {
+                let is_new = is_first || !change.has_come_to(to);
+                is_there(&change.place) && is_new && is_brought(change)
+            });
             let arriving = arriving(own, &at, |path| {
                 let inner = path.strip_prefix(&from).ok()?;
                 Some(to.join(inner))
             });
             self.arrive(way, arriving);
+            self.arrived.insert(to.to_path_buf());
             if matches!(brought, Brought::Files(_) | Brought::ChangesOf(_)) {
                 continue;
             }
@@ -251,17 +267,23 @@ impl Reader<'_> {
     /// be in other checkouts, are at `to` too.
     pub(super) fn bring_files(&mut self, when: When, files: &[PathBuf], to: &Path, shown: &str) {
         let there = self.place_at(to).checkout;
+        let is_first = !self.arrived.contains(&there);
         let at = (when.order(), there.clone());
+        let copied = &self.copied;
         let is_copied = |change: &&mut Change| {
             let own = change.place.as_ref().map(|place| &place.checkout);
             let (Some(own), Some(path)) = (own, change.path.as_deref()) else {
                 return false;
             };
+            let is_there = is_same(own, &there) || (!is_first && change.has_come_to(&there));
+            let is_one = !is_there && files.iter().any(|file| is_inside(path, file));
+            if !is_one || is_written_over(change, copied) {
+                return false;
+            }
             // Under the name that it has in the other checkout.
             let moved = path.strip_prefix(own).map(|inner| there.join(inner));
             let mut files = files.iter();
-            own != &there
-                && change.removed.is_none()
+            change.removed.is_none()
                 && moved.is_ok_and(|moved| files.any(|file| is_copied_to(path, file, to, &moved)))
         };
         let places = &self.places;
@@ -278,6 +300,7 @@ impl Reader<'_> {
             kept: Kept::No,
         };
         self.arrive(way, arriving);
+        self.arrived.insert(there);
     }
 
     /// Adds what came to the changes of the checkout that it is in now.
@@ -447,7 +470,9 @@ impl Reader<'_> {
     }
 
     /// The checkouts that subagents had for themselves, with changes of theirs
-    /// that are left, and that are none of `checkouts`.
+    /// that are left, and that are none of `checkouts`. So is a copy next to
+    /// the project in which an edit tool changed something, when the work is
+    /// in the project.
     pub(super) fn own_checkouts(&self, checkouts: &HashSet<PathBuf>) -> HashSet<PathBuf> {
         let is_left = |change: &Change, checkout: &Path| {
             let dropped = self.dropped.get(checkout);
@@ -456,9 +481,15 @@ impl Reader<'_> {
                 && dropped.is_none_or(|at| at.order() < change.when.order())
         };
         let own: HashSet<&PathBuf> = self.record.checkouts.iter().collect();
+        let copies = self.copies();
+        let is_edited_copy = |change: &Change, checkout: &Path| {
+            let is_one = change.file.is_some() && copies.contains(checkout);
+            is_one && !self.places.is_temporary(checkout)
+        };
         let changed = self.changes.iter().filter_map(|change| {
             let checkout = &change.place.as_ref()?.checkout;
-            let is_own = own.contains(checkout) && !checkouts.contains(checkout);
+            let is_own = own.contains(checkout) || is_edited_copy(change, checkout);
+            let is_own = is_own && !checkouts.contains(checkout);
             (is_own && is_left(change, checkout)).then(|| checkout.clone())
         });
         changed.collect()
@@ -495,14 +526,30 @@ impl Reader<'_> {
             let is_tried = self.places.is_for_trying(checkout);
             change.is_of_code() && self.places.is_repository(checkout) && !is_tried
         };
+        // `~/bin/deploy.py`: a script that no test of the project is about.
+        let edited = written(&|change, _| change.file.is_some());
+        let loose = edited
+            .iter()
+            .filter(|checkout| !ran.contains(*checkout) && self.places.is_loose(checkout));
+        let loose: HashSet<&Path> = loose.map(PathBuf::as_path).collect();
         let is_written = |change: &Change, checkout: &Path| {
-            change.file.is_some() || checkout == here || is_work(change, checkout)
+            (change.file.is_some() && !loose.contains(checkout))
+                || checkout == here
+                || is_work(change, checkout)
         };
-        // What was only tried, in a worktree that is gone, when there is more.
+        // What was only tried, in a worktree that is gone or in a copy, when
+        // there is more.
+        let copies = self.copies();
+        let has_own_code = !written(&|change, at| at == here && change.is_of_code()).is_empty();
+        let is_only_copy = |change: &Change, checkout: &Path| {
+            // `cp -r . ../next`, and all that is edited is there.
+            let is_work = change.file.is_some() && !self.places.is_temporary(checkout);
+            copies.contains(checkout) && (has_own_code || !is_work)
+        };
         let is_thrown_away = |change: &Change, checkout: &Path| {
             let dropped = self.dropped.get(checkout);
             let is_gone = dropped.is_some_and(|at| at.order() > change.when.order());
-            is_gone && change.came.is_empty()
+            (is_gone || is_only_copy(change, checkout)) && change.came.is_empty()
         };
         let mut found = written(&|change, checkout| {
             is_written(change, checkout) && !is_thrown_away(change, checkout)
@@ -514,31 +561,58 @@ impl Reader<'_> {
             let is_tried = |checkout: &Path| self.places.is_for_trying(checkout);
             found = written(&|_, checkout| ran.contains(checkout) && !is_tried(checkout));
         }
+        // A worktree that files of the work were copied to, or one in a temporary
+        // folder when tests ran in the project too.
+        let copied = self.copied.iter().map(|copied| copied.checkout.as_path());
+        let copied: HashSet<&Path> = copied.collect();
+        let is_tried = |checkout: &Path| {
+            let is_aside = || ran.contains(here) && self.places.is_temporary(checkout);
+            let is_copy = copies.contains(checkout) || copied.contains(checkout);
+            checkout != here && (is_copy || is_aside())
+        };
         if found.is_empty() {
-            found = written(&|_, checkout| ran.contains(checkout));
+            found = written(&|_, checkout| ran.contains(checkout) && !is_tried(checkout));
         }
         if found.is_empty() {
-            let is_made = |checkout: &Path| self.places.is_made(checkout);
-            found = written(&|change, checkout| change.is_of_code() && is_made(checkout));
+            let is_one = |checkout: &Path| self.places.is_made(checkout) && !is_tried(checkout);
+            found = written(&|change, checkout| change.is_of_code() && is_one(checkout));
+        }
+        if found.is_empty() {
+            found = edited;
         }
         let is_around = |run: &Ran| {
             let place = run.place.as_ref();
             place.is_some_and(|place| found.iter().any(|work| self.places.is_around(place, work)))
         };
         if found.is_disjoint(&ran) && !self.runs.iter().any(is_around) {
-            if ran.is_empty() || ran.contains(here) {
+            // A worktree of another version, or one that the work came to: what
+            // ran there is looked at apart.
+            let mut changes = self.changes.iter();
+            let has_code = changes.any(|change| {
+                let place = change.place.as_ref();
+                let is_there = place.is_some_and(|place| found.contains(&place.checkout));
+                is_there && change.kind == Kind::Own && !change.is_minor
+            });
+            let came_to = self.came_to();
+            let is_apart = |checkout: &Path| {
+                let is_made = has_code && self.places.is_made(checkout);
+                is_made || is_tried(checkout) || came_to.contains(checkout)
+            };
+            let own = ran.iter().filter(|checkout| !is_apart(checkout));
+            let own: Vec<PathBuf> = own.cloned().collect();
+            if own.is_empty() || ran.contains(here) {
                 found.insert(here.to_path_buf());
             } else {
-                found.extend(ran);
+                found.extend(own);
             }
         }
         found
     }
 }
 
-/// Marks the changes `own` as brought `at` that time to that checkout, and
-/// says what that is for each file. Not again when they are there already.
-/// `moved`: where a file is then.
+/// Marks the changes `own`, which are not there yet, as brought `at` that time
+/// to that checkout, and says what that is for each file. `moved`: where a file
+/// is then.
 fn arriving<'a>(
     own: impl Iterator<Item = &'a mut Change>,
     at: &(At, PathBuf),
@@ -547,9 +621,6 @@ fn arriving<'a>(
     let mut files: Vec<Arriving> = Vec::new();
     let mut known: HashMap<PathBuf, usize> = HashMap::new();
     for change in own {
-        if change.came.iter().any(|(_, there)| *there == at.1) {
-            continue;
-        }
         let path = change.path.clone();
         let to = path.as_deref().and_then(&moved);
         if path.is_none() || to.is_some() {

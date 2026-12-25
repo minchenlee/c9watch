@@ -175,6 +175,7 @@ function oauth(): DemoReviewSession {
 
 const NO_FLAGS = 'No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.';
 const PASSED = 'No flags. The last test run passed after the last code edit.';
+const NO_EDIT = "No flags. The last check passed; the record shows no edit of the project's code.";
 
 /** A command of a demo session. Its test run or check passed or failed with
  *  it, unless `result` or `unknown` (why) says otherwise. */
@@ -639,19 +640,14 @@ function buildDemoSessions(): DemoReviewSession[] {
 		deploy.review.endedAs = 'saidDone';
 	}
 
-	const sessions = [
-		oauth(),
-		deploy,
-		errors,
-		backoff,
-		flaky,
-		deps,
-		rename,
-		simple('demo-review-cache', 'claudeCode', PROJECT, 'Refactor session cache', 260, 31, 1.12,
-			['src/cache.ts', 'src/cache.test.ts'], [{ command: 'npm test', check: 'test', printed: 'Tests: 43 passed, 43 total' }]),
-		simple('demo-review-docs', 'codex', `${HOME}/code/c9watch`, 'Docs: CLI contract examples', 380, 12, 0.18,
-			['docs/cli.md'], [{ command: 'npm run lint', check: 'check' }])
-	];
+	const cache = simple('demo-review-cache', 'claudeCode', PROJECT, 'Refactor session cache', 260, 31, 1.12,
+		['src/cache.ts', 'src/cache.test.ts'], [{ command: 'npm test', check: 'test', printed: 'Tests: 43 passed, 43 total' }]);
+	cache.review.verdict = { level: 'clear', text: PASSED };
+	const docs = simple('demo-review-docs', 'codex', `${HOME}/code/c9watch`, 'Docs: CLI contract examples', 380, 12, 0.18,
+		['docs/cli.md'], [{ command: 'npm run lint', check: 'check' }]);
+	docs.review.verdict = { level: 'clear', text: NO_EDIT };
+
+	const sessions = [oauth(), deploy, errors, backoff, flaky, deps, rename, cache, docs];
 	for (const session of sessions) {
 		syncCounts(session, session.review.sessionId === 'demo-review-oauth' ? oauthFiles() : simpleFiles(session.review));
 	}

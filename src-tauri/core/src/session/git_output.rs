@@ -2,10 +2,11 @@
 //! that were not there, for the review card ([`super::review_work`]).
 //!
 //! `git stash` can have had nothing to put away, `git stash pop` can have
-//! stopped at a conflict, and `git pull` can have found nothing new. The
-//! command is the same, and what it did shows only in its output. These are
-//! the lines of git 2.43 in English; another language, `-q` or a pipe
-//! leaves none, and then it is not known what the command did.
+//! stopped at a conflict, `git pull` can have found nothing new, and `git
+//! checkout` can have refused. The command is the same, and what it did shows
+//! only in its output. These are the lines of git 2.43 in English; another
+//! language, `-q` or a pipe leaves none, and then it is not known what the
+//! command did.
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -30,33 +31,116 @@ pub enum GitSaid {
     FastForward,
     /// `git commit` made one.
     Committed,
-    /// A git command did nothing, or stopped at a conflict.
+    /// `git checkout` found the files as they were to be.
+    Unchanged,
+    /// git refused to do what the command says, and changed nothing.
+    Refused,
+    /// It can have stopped halfway, as at a conflict.
     Failed,
 }
 
-/// The files that `command` was to take away, move, copy or put back and that
-/// it did not, by what `rm`, `mv`, `cp` or git printed.
+/// The lines of [`GitSaid::Refused`].
+const REFUSED: &str = r"(?x)^(?:
+    fatal:\ (?:
+        pathspec\ '
+        | bad\ (?:revision\ '|source,)
+        | ambiguous\ argument\ '
+        | invalid\ (?:reference:|upstream)\ .
+        | could\ not\ (?:resolve\ \S+$|open\ '.+'\ for\ reading|read\ (?:Username|Password)\ for\ .)
+        | Failed\ to\ resolve\ '
+        | '.+'\ is\ already\ (?:checked\ out|used\ by\ worktree)\ at\ '
+        | a\ branch\ named\ '
+        | There\ is\ no\ merge\ (?:to\ abort|in\ progress)
+        | [Nn]o\ rebase\ in\ progress
+        | Resolve\ operation\ not\ in\ progress
+        | (?:cherry-pick|revert)\ failed$
+        | Exiting\ because\ of\ (?:an\ unresolved\ conflict|unfinished\ merge)
+        | cannot\ switch\ branch\ while\ .
+        | clean\.requireForce\ .
+        | not\ a\ git\ repository
+        | '.+'\ does\ not\ appear\ to\ be\ a\ git\ repository
+        | repository\ '.+'\ not\ found
+        | unable\ to\ (?:access\ '|fork$)
+        | Could\ not\ read\ from\ remote\ repository
+        | Authentication\ failed\ for\ '
+        | couldn't\ find\ remote\ ref\ .
+        | Not\ possible\ to\ fast-forward
+        | Need\ to\ specify\ how\ to\ reconcile\ .
+        | refusing\ to\ merge\ unrelated\ histories
+    )
+    | error:\ (?:
+        pathspec\ '
+        | Your\ local\ changes\ to\ the\ following\ files\ would\ be\ overwritten\ .
+        | The\ following\ untracked\ working\ tree\ files\ would\ be\ .
+        | you\ need\ to\ resolve\ your\ current\ index\ first
+        | \S+\ is\ not\ possible\ because\ you\ have\ unmerged\ files
+        | cannot\ (?:rebase|pull\ with\ rebase|run\ ssh):\ .
+        | no\ cherry-pick\ or\ revert\ in\ progress
+        | can't\ open\ patch\ '
+        | No\ valid\ patches\ in\ input
+        | corrupt\ patch\ at\ .
+        | .+:\ patch\ does\ not\ apply$
+    )
+    | merge:\ .+\ -\ not\ something\ we\ can\ merge$
+    | There\ is\ no\ tracking\ information\ for\ the\ current\ branch\.$
+    | Aborting$
+)";
+
+/// The files that `command` was to edit, take away, move, copy or put back and
+/// that it did not, by what `sed`, `rm`, `mv`, `cp`, perl or git printed.
 pub(crate) fn not_there(command: &str, text: &str) -> Vec<String> {
     static LINE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?xm)^(?:
-            (?:\S*/)?(?:rm|mv|cp|unlink|trash):\ (?:cannot\ (?:[a-z]+\ )+)?
+            (?:\S*/)?(?:rm|mv|cp|unlink|trash|g?sed):\ (?:cannot\ (?:[a-z]+\ )+|can't\ read\ )?
                 ['‘]?(?<path>.+?)['’]?(?:\ for\ reading)?
                 :\ (?:No\ such\ file\ or\ directory|Permission\ denied|Read-only\ file\ system)
+            | Can't\ open\ (?<opened>.+?):\ (?:No\ such\ file\ or\ directory|Permission\ denied)\.?
             | (?:fatal|error):\ pathspec\ '(?<spec>.+)'\ did\ not\ match\ any\ file.*
             )\s*$",
         )
         .expect("a valid pattern")
     });
-    let words = ["rm", "mv", "cp", "unlink", "trash", "git"];
+    let words = ["rm", "mv", "cp", "unlink", "trash", "git", "sed", "perl"];
     if !words.iter().any(|word| command.contains(word)) {
         return Vec::new();
     }
     let found = LINE.captures_iter(text);
     found
-        .filter_map(|line| line.name("path").or(line.name("spec")))
+        .filter_map(|line| {
+            let named = line.name("path").or(line.name("opened"));
+            named.or(line.name("spec"))
+        })
         .map(|path| path.as_str().to_string())
         .collect()
+}
+
+/// The scripts that a command was to start and that are not there, by what a
+/// package manager or Python printed.
+pub(crate) fn no_script(text: &str) -> Vec<String> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?xm)^\ *(?:
+            npm\ (?:error|ERR!)\ Missing\ script:\ "(?<npm>[^"]+)"
+            | ERR_PNPM_NO_SCRIPT\ +Missing\ script:\ (?<pnpm>\S+)
+            | error\ Command\ "(?<yarn>[^"]+)"\ not\ found\.
+            | Usage\ Error:\ Couldn't\ find\ a\ script\ named\ "(?<berry>[^"]+)"\.
+            | error:\ Script\ not\ found\ "(?<bun>[^"]+)"
+            | \S*[Pp]ython[\d.]*:\ can't\ open\ file\ '(?<python>.+)':\ .*
+            )\s*$"#,
+        )
+        .expect("a valid pattern")
+    });
+    if !["script", "not found", "can't open file"]
+        .iter()
+        .any(|words| text.contains(words))
+    {
+        return Vec::new();
+    }
+    let names = ["npm", "pnpm", "yarn", "berry", "bun", "python"];
+    let found = LINE.captures_iter(text);
+    let found = found.filter_map(|line| names.iter().find_map(|name| line.name(name)));
+    found.map(|name| name.as_str().to_string()).collect()
 }
 
 /// The files that a command was to read and that were not there, by what the
@@ -104,8 +188,18 @@ pub(crate) fn git_said(command: &str, text: &str) -> Vec<GitSaid> {
                 r"^\[(?:detached HEAD|\S+)(?: \(root-commit\))? [0-9a-f]{7,64}\] ",
             ),
             (
+                GitSaid::Unchanged,
+                r"^(?:Already on '(?<branch>.+)'|Updated 0 paths from .+)$",
+            ),
+            // It has changed files before that.
+            (
                 GitSaid::Failed,
-                r"^(?:fatal: |error: (?:pathspec|unable to|cannot|could not|Your local changes|you need to resolve)|Automatic merge failed; |merge: .+ - not something we can merge$)",
+                r"^(?:Rebasing \(|hint: Could not execute the todo command)",
+            ),
+            (GitSaid::Refused, REFUSED),
+            (
+                GitSaid::Failed,
+                r"^(?:fatal: |error: (?:unable to|cannot|could not)|Automatic merge failed; )",
             ),
         ]
         .into_iter()
@@ -120,7 +214,10 @@ pub(crate) fn git_said(command: &str, text: &str) -> Vec<GitSaid> {
         "add",
         "commit",
         "checkout",
+        "switch",
         "restore",
+        "reset",
+        "clean",
         "stage",
         "cherry-pick",
         "revert",
@@ -132,8 +229,12 @@ pub(crate) fn git_said(command: &str, text: &str) -> Vec<GitSaid> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim_end();
-            let found = LINES.iter().find(|(_, pattern)| pattern.is_match(line));
-            found.map(|(said, _)| *said)
+            let (said, pattern) = LINES.iter().find(|(_, pattern)| pattern.is_match(line))?;
+            // Another git command, of a script, can be on another branch.
+            let named = pattern.captures(line);
+            let named = named.as_ref().and_then(|line| line.name("branch"));
+            let is_of_it = named.is_none_or(|branch| command.contains(branch.as_str()));
+            is_of_it.then_some(*said)
         })
         .collect()
 }
@@ -199,12 +300,87 @@ mod tests {
                 "git cherry-pick fix && git stash",
                 "CONFLICT (content): Merge conflict in a\nerror: could not apply 143bfd5... b",
             ),
-            ("git merge fix", "merge: fix - not something we can merge"),
+            (
+                "git rebase main",
+                "Rebasing (1/2)\rerror: The following untracked working tree files would be overwritten by merge:",
+            ),
         ] {
             assert_eq!(git_said(command, output), [Failed], "{output}");
         }
         // A test of a git tool prints such lines too.
         assert_eq!(git_said("npm test", "No local changes to save"), []);
+    }
+
+    /// Each of these left the files as they were. Recorded with git 2.43.
+    #[test]
+    fn what_git_did_not_do() {
+        for output in [
+            "error: pathspec 'nope' did not match any file(s) known to git",
+            "fatal: invalid reference: nope",
+            "fatal: 'fix' is already used by worktree at '/repo/fix'",
+            "fatal: ambiguous argument 'nope': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:",
+            "fatal: could not resolve nope",
+            "fatal: bad revision 'nope'",
+            "fatal: invalid upstream 'nope'",
+            "merge: nope - not something we can merge",
+            "fatal: There is no merge to abort (MERGE_HEAD missing).",
+            "fatal: No rebase in progress?",
+            "error: no cherry-pick or revert in progress",
+            "error: cannot rebase: You have unstaged changes.\nerror: Please commit or stash them.",
+            "error: cannot pull with rebase: You have unstaged changes.",
+            "error: you need to resolve your current index first\nsrc/a.ts: needs merge",
+            "fatal: cannot switch branch while merging\nConsider \"git merge --quit\" or \"git worktree add\".",
+            "error: can't open patch 'p.diff': No such file or directory",
+            "error: patch failed: src/a.ts:1\nerror: src/a.ts: patch does not apply",
+            "error: No valid patches in input (allow with \"--allow-empty\")",
+            "fatal: not a git repository (or any of the parent directories): .git",
+            "fatal: unable to access 'https://example.org/app.git/': Could not resolve host: example.org",
+            "fatal: couldn't find remote ref nobranch",
+            "hint: Diverging branches can't be fast-forwarded, you need to either:\nfatal: Not possible to fast-forward, aborting.",
+            "fatal: Need to specify how to reconcile divergent branches.",
+            "fatal: refusing to merge unrelated histories",
+            "There is no tracking information for the current branch.\nPlease specify which branch you want to merge with.",
+        ] {
+            let said = git_said("git pull", output);
+            let is_refused = !said.is_empty() && said.iter().all(|said| *said == GitSaid::Refused);
+            assert!(is_refused, "{output}: {said:?}");
+        }
+        let overwritten = "error: Your local changes to the following files would be overwritten by merge:\n\tsrc/a.ts\nPlease commit your changes or stash them before you merge.\nAborting\nUpdating 407bfb1..204a72f";
+        assert_eq!(git_said("git pull", overwritten), [GitSaid::Refused; 2]);
+        let failed = "error: The following untracked working tree files would be overwritten by merge:\n\tsrc/n.ts\nAborting\nfatal: cherry-pick failed";
+        assert_eq!(
+            git_said("git cherry-pick fix", failed),
+            [GitSaid::Refused; 3]
+        );
+        // Those that it was on, or had, already.
+        let same = "Already on 'main'\nYour branch is up to date with 'origin/main'.";
+        assert_eq!(git_said("git checkout main", same), [GitSaid::Unchanged]);
+        assert_eq!(git_said("git checkout fix && ./deploy.sh", same), []);
+        let none = "Updated 0 paths from the index";
+        assert_eq!(git_said("git checkout a.ts", none), [GitSaid::Unchanged]);
+        assert_eq!(
+            git_said("git checkout a.ts", "Updated 1 path from the index"),
+            []
+        );
+    }
+
+    #[test]
+    fn scripts_that_are_not_there() {
+        for (output, name) in [
+            ("npm error Missing script: \"tst\"\nnpm error", "tst"),
+            ("npm ERR! Missing script: \"tst\"", "tst"),
+            (" ERR_PNPM_NO_SCRIPT  Missing script: tst", "tst"),
+            ("error Command \"tst\" not found.", "tst"),
+            ("Usage Error: Couldn't find a script named \"tst\".", "tst"),
+            ("error: Script not found \"tst\"", "tst"),
+            (
+                "python3: can't open file '/repo/app/gen.py': [Errno 2] No such file or directory",
+                "/repo/app/gen.py",
+            ),
+        ] {
+            assert_eq!(no_script(output), [name], "{output}");
+        }
+        assert_eq!(no_script("the script was not found"), Vec::<String>::new());
     }
 
     #[test]
@@ -239,6 +415,10 @@ mod tests {
             "rm: test/a.test.ts: No such file or directory",
             "mv: cannot stat 'test/a.test.ts': No such file or directory",
             "fatal: pathspec 'test/a.test.ts' did not match any files",
+            "sed: can't read test/a.test.ts: No such file or directory",
+            // macOS
+            "sed: test/a.test.ts: No such file or directory",
+            "Can't open test/a.test.ts: No such file or directory.",
         ] {
             let text = format!("removing\n{line}\ndone");
             assert_eq!(

@@ -1132,6 +1132,19 @@ impl Scope {
         self.known_tool().is_none() && self.tool == other.tool
     }
 
+    /// Whether it starts the same script or target with the same words: `act -j
+    /// lint` is not `act -j test`.
+    pub fn is_same_check(&self, other: &Self) -> bool {
+        self.is_same_script(other)
+            && self.names == other.names
+            && self.only == other.only
+            && self.left_out == other.left_out
+            && self.more == other.more
+            && self.less == other.less
+            && self.settings == other.settings
+            && self.other == other.other
+    }
+
     /// Whether it starts a script that runs all tests, by its name: `npm test`.
     pub fn is_script_for_all(&self) -> bool {
         self.known_tool().is_none() && self.named_parts().iter().all(|part| part == "unit")
@@ -1464,7 +1477,12 @@ impl Scope {
             Some(Suite::Named(parts)) => parts,
             _ => Vec::new(),
         };
-        parts.retain(|part| !WAYS.contains(&part.as_str()));
+        // `./check.sh` that runs tests.
+        let is_any = |part: &str| {
+            let is_check = matches!(part, "check" | "checks" | "validate" | "verify");
+            WAYS.contains(&part) || (is_check && self.kind == CheckKind::Test)
+        };
+        parts.retain(|part| !is_any(part));
         parts
     }
 

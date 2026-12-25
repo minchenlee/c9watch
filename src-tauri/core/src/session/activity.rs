@@ -490,8 +490,10 @@ pub struct CommandFacts {
     pub background: bool,
     /// What git printed about the files that it changed.
     pub git: Vec<GitSaid>,
-    /// Files that `rm` or `mv` was given and that were not there.
+    /// Files that `rm`, `mv` or `sed` was given and that were not there.
     pub not_there: Vec<String>,
+    /// Scripts that it was to start and that were not there.
+    pub no_script: Vec<String>,
     /// Files that it was to read and that were not there, as its output names
     /// them.
     pub missing: Vec<String>,
