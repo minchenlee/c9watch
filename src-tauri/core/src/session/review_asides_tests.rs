@@ -19,6 +19,7 @@ const FIX_COMMIT: &str = "ok [../fix] git commit -qam y";
 const DROP_FIX: &str = "ok git worktree remove --force ../fix";
 const NOT_RUN_AGAIN: &str = "A failing test run was not run again";
 const NOT_THERE: &str = "No flags. The last test run passed, but an earlier one failed (`npm test`), and it was not run again in the same folder.";
+const CHANGED_SINCE: &str = "No flags. The last test run passed, but an earlier one failed (`npm test`) on code that was changed since, and it was not run again in the same folder.";
 const LATER_PASSED: &str = "No flags. The last test run on the work failed, but a later one passed (`npm test`), and the record does not show on which changes.";
 
 /// What failed in the project goes on in a new worktree, and the tests pass
@@ -440,10 +441,13 @@ fn a_copy_that_comes_back_twice() {
         ),
         // Something was changed in it.
         (&[COPY, TRY_EDIT, BACK, FAILS, BACK], FAILED),
-        (&[FAILS, COPY, TRY_EDIT, BACK, BACK, TRY_PASSES], NOT_THERE),
+        (
+            &[FAILS, COPY, TRY_EDIT, BACK, BACK, TRY_PASSES],
+            CHANGED_SINCE,
+        ),
         (
             &[FAILS, COPY, TRY_EDIT, RESTORE, BACK, TRY_PASSES],
-            NOT_THERE,
+            CHANGED_SINCE,
         ),
     ]);
 }
@@ -517,6 +521,186 @@ fn a_check_after_the_tests_in_a_copy() {
         (
             &[EDIT, COPY, "edit /tmp/try/src/a.ts", TRY_FAILS, LINT],
             "No flags. The last check passed, but an earlier test run failed in another folder (`npm test`).",
+        ),
+    ]);
+}
+
+/// What failed in a worktree was mended only there, and the project still has
+/// it.
+#[test]
+fn a_fix_that_stays_in_the_worktree() {
+    const LEFT: &str = "No flags. The last test run passed, but an earlier one failed (`npm test`), and the project still has the changes that it ran on.";
+    const BACK: &str = "ok cp ../fix/src/a.ts src/a.ts";
+    check(&[
+        (
+            &[FIX, FIX_EDIT, BACK, FIX_FAILS, FIX_EDIT, FIX_PASSES],
+            LEFT,
+        ),
+        (
+            &[
+                FIX,
+                FIX_EDIT,
+                FIX_COMMIT,
+                "ok git merge fix",
+                FIX_FAILS,
+                FIX_EDIT,
+                FIX_PASSES,
+            ],
+            LEFT,
+        ),
+        // The fix came, too.
+        (
+            &[FIX, FIX_EDIT, BACK, FIX_FAILS, FIX_EDIT, BACK, FIX_PASSES],
+            "No flags. The last test run passed, but not in the folder of `src/a.ts`, which `cp ../fix/src/a.ts src/a.ts` may have brought.",
+        ),
+    ]);
+}
+
+/// The tests fail, and nothing of the session is left in the project.
+#[test]
+fn a_failure_after_all_was_changed_back() {
+    const MADE: &str = "ok git worktree add /tmp/fix -b fix";
+    const BREAK: &str = "edit /tmp/fix/src/a.ts => a to b";
+    const MEND: &str = "edit /tmp/fix/src/a.ts => b to a";
+    const CHANGED_BACK: &str = "No flags. The last test run failed, but every edit of the project's code that the record shows was changed back.";
+    check(&[
+        (&[MADE, BREAK, MEND, FAILS], CHANGED_BACK),
+        (&[MADE, BREAK, FAILS, MEND], CHANGED_BACK),
+        (
+            &[MADE, BREAK, "edit /tmp/fix/src/b.ts", MEND, FAILS],
+            FAILED,
+        ),
+        // Here the project itself was changed.
+        (&[A_TO_B, B_TO_A, FAILS], FAILED),
+        (
+            &[EDIT, COMMIT, "ok git revert --no-edit HEAD", FAILS],
+            FAILED,
+        ),
+    ]);
+}
+
+/// A script in the project after the last run, which was in a worktree.
+#[test]
+fn a_script_after_the_run_in_a_worktree() {
+    const SCRIPT: &str = "ok ./fix.sh";
+    check(&[(
+        &[FIX, FIX_EDIT, FIX_COMMIT, "ok git merge fix", FIX_PASSES, SCRIPT],
+        "No flags. The last test run passed, but `./fix.sh` ran after it and may have changed files.",
+    )]);
+}
+
+/// The project got new code after the copy was made, and passed with it.
+#[test]
+fn a_copy_from_before_a_script() {
+    const COPY: &str = "ok cp -r . /tmp/try";
+    const SCRIPT: &str = "ok ./gen.sh";
+    const TRY_FAILS: &str = "failed [/tmp/try] npm test";
+    check(&[
+        (&[EDIT, COPY, SCRIPT, TESTED, TRY_FAILS], FAILED_ELSEWHERE),
+        // The script ran before it, or nothing passed since.
+        (&[EDIT, SCRIPT, COPY, TESTED, TRY_FAILS], FAILED),
+        (&[EDIT, TESTED, COPY, SCRIPT, TRY_FAILS], FAILED),
+    ]);
+}
+
+/// The result of the last run in another folder is not known, and the one
+/// before it failed.
+#[test]
+fn a_failure_elsewhere_before_a_run_without_a_result() {
+    const LOOK: &str = "ok git worktree add --detach /tmp/try";
+    const TRY_EDIT: &str = "edit /tmp/try/src/a.ts";
+    const TRY_FAILS: &str = "failed [/tmp/try] npm test";
+    const NOT_SHOWN: &str = "ok [/tmp/try] npm test > /tmp/o 2>&1; true";
+    let and_failed = |shown: &str| {
+        format!("No flags. Tests ran only in another folder, or on another version of the code, and an earlier run failed ({shown}).")
+    };
+    for made in [LOOK, "ok cp -r . /tmp/try"] {
+        let steps = [made, TRY_EDIT, TRY_FAILS, NOT_SHOWN];
+        assert_eq!(sentence(&steps), and_failed("`npm test`"), "{steps:?}");
+        // It was mended there.
+        let steps = [
+            made,
+            TRY_EDIT,
+            TRY_FAILS,
+            TRY_EDIT,
+            "ok [/tmp/try] npm test",
+        ];
+        assert_eq!(sentence(&steps), ELSEWHERE, "{steps:?}");
+    }
+}
+
+/// `git branch -D`: nobody wants what only that branch has.
+#[test]
+fn a_branch_that_is_dropped() {
+    const DROP: &str = "ok git worktree remove --force ../fix && git branch -D fix";
+    const REDONE: [&str; 2] = [EDIT, TESTED];
+    let there = [FIX, FIX_EDIT, FIX_COMMIT, FIX_FAILS];
+    check(&[
+        (&[&there[..], &[DROP], &REDONE].concat(), AFTER_THE_EDIT),
+        (&[&there[..], &[DROP]].concat(), ELSEWHERE_FAILED),
+        // The branch is still there, or git kept it, or it was pushed.
+        (
+            &[&there[..], &[DROP_FIX, "ok git branch -d fix"], &REDONE].concat(),
+            NOT_RUN_AGAIN,
+        ),
+        (
+            &[
+                &there[..],
+                &["ok [../fix] git push -q -u origin fix", DROP],
+                &REDONE,
+            ]
+            .concat(),
+            NOT_RUN_AGAIN,
+        ),
+        // It came to the project before.
+        (&[&there[..], &["ok git merge fix", DROP]].concat(), FAILED),
+    ]);
+}
+
+/// A branch goes on in another worktree, or in a clone.
+#[test]
+fn a_branch_that_goes_on_elsewhere() {
+    let there = [FIX, FIX_EDIT, FIX_FAILS, FIX_EDIT, FIX_COMMIT, DROP_FIX];
+    for made in [
+        "ok git worktree add ../two fix",
+        "ok git worktree add --detach ../two fix",
+        "ok git clone -q -b fix . ../two",
+    ] {
+        let steps = [&there[..], &[made, "ok [../two] npm test"]].concat();
+        let said = sentence(&steps);
+        assert!(said.starts_with("No flags. "), "{steps:?}: {said}");
+        let steps = [&there[..], &[made, "failed [../two] npm test"]].concat();
+        assert_eq!(sentence(&steps), FAILED, "{steps:?}");
+    }
+}
+
+/// A checkout that is there to look at another version: only tests are changed
+/// there, or it is put on an older commit.
+#[test]
+fn a_worktree_to_look_at_another_version() {
+    const BASE: &str = "ok git worktree add ../base main";
+    const BASE_TEST: &str = "edit ../base/tests/a.test.ts";
+    const BASE_FAILS: &str = "failed [../base] npm test";
+    check(&[
+        (
+            &[EDIT, TESTED, BASE, BASE_TEST, BASE_FAILS],
+            FAILED_ELSEWHERE,
+        ),
+        // That is work.
+        (
+            &[EDIT, TESTED, BASE, "edit ../base/src/a.ts", BASE_FAILS],
+            FAILED,
+        ),
+        (
+            &[
+                EDIT,
+                COMMIT,
+                TESTED,
+                "ok git worktree add ../base -b base",
+                "ok [../base] git checkout -q HEAD~1",
+                BASE_FAILS,
+            ],
+            FAILED_ELSEWHERE,
         ),
     ]);
 }

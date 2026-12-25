@@ -15,9 +15,11 @@ use super::super::review_unseen::{can, starts_a_script, starts_others, tool_can,
 use super::super::shell::Segment;
 use super::super::shell_edits::{on_one_line, shown_words, Act};
 use super::undone::{has_run, has_worked, is_in_background, is_skipped, works};
-use super::{result, Change, Command, Place, Ran, Reader, RunResult, Unit, When, Work};
+use super::updates::CanHave;
+use super::{result, At, Change, Command, Moves, Place, Ran, Reader, RunResult, Unit, When, Work};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// Something that can have run tests or a check, and that the card does not
 /// know as such a run.
@@ -35,8 +37,40 @@ pub(super) struct UnseenRun {
     /// What came of it, of a test run that the card knows, when the record does
     /// not show on which of the changes it ran.
     result: Option<RunResult>,
-    /// It says something only about what ran in this checkout.
-    only_in: Option<PathBuf>,
+    /// It ran in a copy of the work that can have other code.
+    only_in: Option<InCopy>,
+}
+
+/// What a run in a copy of the work can say something about.
+pub(super) struct InCopy {
+    /// What ran in this checkout, that of the copy.
+    pub checkout: Option<PathBuf>,
+    /// What git can have brought there.
+    pub can_have: Option<CanHave>,
+    pub copied: Option<Copies>,
+}
+
+/// The files and folders of the work that were copied to another checkout, and
+/// when.
+pub(super) struct Copies {
+    pub of: Rc<HashMap<PathBuf, Vec<At>>>,
+    /// The checkouts that they came from.
+    pub from: Vec<PathBuf>,
+    /// The last time before the run.
+    pub last: At,
+    /// When the last of the changes that came with them was made, or can have
+    /// been.
+    pub changed: Option<At>,
+}
+
+impl Copies {
+    /// Whether what was done to the file at `path` at `when` came with them.
+    fn has(&self, when: When, path: &Path) -> bool {
+        path.ancestors().any(|own| {
+            let mut copied = self.of.get(own).into_iter().flatten();
+            copied.any(|at| when.order() < *at && *at <= self.last)
+        })
+    }
 }
 
 /// The last thing that can have run the tests of the work.
@@ -49,11 +83,11 @@ pub(in super::super) struct Unseen<'a> {
 }
 
 /// A file that was edited after a run.
-pub(in super::super) struct EditedFile<'a> {
+pub(in super::super) struct EditedFile {
     /// Its index on the card.
     pub file: usize,
-    /// What can have tested it since, as a sentence names it.
-    pub tested_by: Option<&'a str>,
+    /// Something can have tested it since.
+    pub can_be_tested: bool,
 }
 
 /// The agent of what a subagent without a record did.
@@ -266,10 +300,10 @@ impl UnseenRun {
         }
     }
 
-    /// `run`, in a copy of the work in `checkout` that can have other code.
-    pub(super) fn on_a_copy(run: &Ran, checkout: &Path) -> Self {
+    /// `run`, in a copy of the work that can have other code.
+    pub(super) fn on_a_copy(run: &Ran, there: InCopy) -> Self {
         Self {
-            only_in: Some(checkout.to_path_buf()),
+            only_in: Some(there),
             ..Self::of(run)
         }
     }
@@ -282,8 +316,21 @@ impl UnseenRun {
     /// Whether it says something about what ran at `place`. `None`: about the
     /// work.
     fn is_about(&self, place: Option<&Place>) -> bool {
-        let own = self.only_in.as_ref();
-        own.is_none_or(|own| place.is_some_and(|place| is_same(&place.checkout, own)))
+        self.only_in.as_ref().is_none_or(|copy| {
+            let both = copy.checkout.as_ref().zip(place);
+            both.is_some_and(|(checkout, place)| is_same(&place.checkout, checkout))
+        })
+    }
+
+    /// Whether what it ran on can have what `change` was about, as it was done
+    /// or undone at `when`.
+    fn can_have(&self, change: &Change, when: When) -> bool {
+        self.only_in.as_ref().is_none_or(|copy| {
+            let brought = copy.can_have.as_ref().zip(change.place.as_ref());
+            let copied = copy.copied.as_ref().zip(change.path.as_ref());
+            brought.is_some_and(|(brought, place)| brought.has(when, place))
+                || copied.is_some_and(|(copied, path)| copied.has(when, path))
+        })
     }
 }
 
@@ -304,11 +351,30 @@ impl Work {
         let mut latest_first = self.unseen.iter().rev();
         latest_first.find(|unseen| {
             unseen.can_be(run.is_test())
-                && unseen.is_about(run.place.as_ref())
+                && (unseen.is_about(run.place.as_ref()) || self.can_be_mended(run, unseen))
                 && unseen.has_worked != Some(false)
                 && unseen.when.order().0 != run.when.order().0
                 && unseen.when.follows(run.when) != Some(false)
         })
+    }
+
+    /// Whether something was done to the work after `run` that `unseen`, in a
+    /// copy of it, can have had.
+    fn can_be_mended(&self, run: &Ran, unseen: &UnseenRun) -> bool {
+        let Some(copy) = &unseen.only_in else {
+            return false;
+        };
+        let since = run.when.order();
+        let by_git = copy.can_have.as_ref().is_some_and(|brought| {
+            let (of, until) = (brought.of(), Some(brought.until()));
+            run.code_of().any(|own| is_same(own, of))
+                && Moves::has(&self.moves.changed, of, since, until)
+        });
+        by_git
+            || copy.copied.as_ref().is_some_and(|copied| {
+                copied.changed.is_some_and(|changed| since < changed)
+                    && run.code_of().any(|own| copied.from.contains(own))
+            })
     }
 
     /// [`Self::again`], of the last run of a command, which failed: to be read
@@ -334,13 +400,22 @@ impl Work {
         })
     }
 
-    /// The last thing that can have tested, or checked, what was done `when`.
-    pub(super) fn can_have_tested(&self, when: When, is_test: bool) -> Option<&str> {
+    /// The last thing that can have tested, or checked, `change`, which was done
+    /// or undone at `when`, as a sentence names it.
+    pub(super) fn can_have_tested(
+        &self,
+        change: &Change,
+        when: When,
+        is_test: bool,
+    ) -> Option<String> {
         let latest_first = self.unseen.iter().rev();
-        let tested = latest_first
-            .filter(|unseen| unseen.can_be(is_test) && unseen.is_about(None))
-            .find(|unseen| unseen.when.follows(when) != Some(false));
-        tested.map(|unseen| unseen.shown.as_str())
+        let mut tested = latest_first
+            .filter(|unseen| unseen.can_be(is_test) && unseen.can_have(change, when))
+            .filter(|unseen| unseen.when.follows(when) != Some(false));
+        tested.next().map(|unseen| match unseen.only_in {
+            Some(_) => format!("a run in another folder ({})", unseen.shown),
+            None => unseen.shown.clone(),
+        })
     }
 
     /// The last thing that can have run tests, for a session without a run
@@ -419,7 +494,7 @@ impl Work {
 
     /// The files on the card that were edited after the runs of the command
     /// with this index, or while they ran.
-    pub fn edited_after(&self, command: usize) -> Vec<EditedFile<'_>> {
+    pub fn edited_after(&self, command: usize) -> Vec<EditedFile> {
         let Some(run) = self.runs.iter().rfind(|run| run.command == command) else {
             return Vec::new();
         };
@@ -441,21 +516,22 @@ impl Work {
                 && !self.can_be_undone(change, change.turned(), &undoing)
         });
         let back = back.map(|change| (change, change.turned()));
-        let mut last: BTreeMap<usize, When> = BTreeMap::new();
+        let mut last: BTreeMap<usize, (When, &Change)> = BTreeMap::new();
         for (change, when) in after.chain(back) {
             let Some(file) = change.file else {
                 continue;
             };
-            let of_file = last.entry(file).or_insert(when);
-            if when.order() > of_file.order() {
-                *of_file = when;
+            let one = (when, change);
+            let of_file = last.entry(file).or_insert(one);
+            if when.order() > of_file.0.order() {
+                *of_file = one;
             }
         }
         let is_test = run.is_test();
         last.into_iter()
-            .map(|(file, when)| EditedFile {
+            .map(|(file, (when, change))| EditedFile {
                 file,
-                tested_by: self.can_have_tested(when, is_test),
+                can_be_tested: self.can_have_tested(change, when, is_test).is_some(),
             })
             .collect()
     }

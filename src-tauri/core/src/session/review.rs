@@ -638,8 +638,10 @@ pub enum Tested {
     /// the changes it ran.
     OnSome(String, RunResult),
     /// None ran on the work, and this one did somewhere else, with this
-    /// result: in another checkout, or on another version of the code.
-    Elsewhere(String, RunResult),
+    /// result: in another checkout, or on another version of the code. When it
+    /// did not fail, with one before it that did, and that no later one shows
+    /// to pass.
+    Elsewhere(String, RunResult, Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1091,7 +1093,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     if let Some(run) = last_run.filter(|run| run.outcome.result == RunResult::Passed) {
         let passed = &commands.items[run.command];
         let after = work.edited_after(run.command).into_iter();
-        let after = after.filter(|edited| edited.tested_by.is_none());
+        let after = after.filter(|edited| !edited.can_be_tested);
         let after: Vec<_> = after
             .map(|edited| files.items[edited.file].display_path.clone())
             .collect();
@@ -1362,7 +1364,11 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         },
         (tested, ..) => {
             let elsewhere = work.tests_elsewhere;
-            let elsewhere = elsewhere.map(|(run, result)| Tested::Elsewhere(shown(run), result));
+            let elsewhere = elsewhere.map(|(run, result)| {
+                let failed = Some(result).filter(|result| *result != RunResult::Failed);
+                let failed = failed.and_then(|_| work.failed_before(run)).map(shown);
+                Tested::Elsewhere(shown(run), result, failed)
+            });
             tested.or(elsewhere).unwrap_or_default()
         }
     };
@@ -1537,10 +1543,11 @@ fn no_flags(facts: &ReviewNumbers) -> String {
                 format!("No flags. The result of a test run ({what}) is not known, and {WHICH} it ran.")
             }
         },
-        Tested::Elsewhere(command, result) => {
-            let failed = match result {
-                RunResult::Failed => ", and the last run failed",
-                _ => "",
+        Tested::Elsewhere(last, result, before) => {
+            let (failed, command) = match (result, before) {
+                (RunResult::Failed, _) => (", and the last run failed", last),
+                (_, Some(before)) => (", and an earlier run failed", before),
+                _ => ("", last),
             };
             format!("No flags. Tests ran only in another folder, or on another version of the code{failed} (`{command}`).")
         }
@@ -1560,14 +1567,16 @@ fn no_flags(facts: &ReviewNumbers) -> String {
             let other = other.as_ref().map(|other| format!("; {other}"));
             format!("No flags. {text}{}.", other.unwrap_or_default())
         }
-        Tested::No if result == Some(RunResult::Failed) && facts.changes != Changes::Shown => {
-            match &facts.changes {
-                Changes::Possible(command) => format!(
-                    "No flags. The last {name} failed; {NO_EDIT}, but `{command}` may have changed it."
-                ),
-                _ => format!("No flags. The last {name} failed, but {NO_EDIT}."),
-            }
-        }
+        Tested::No if result == Some(RunResult::Failed) => match &facts.changes {
+            // One that was not raises a flag.
+            Changes::Shown => format!(
+                "No flags. The last {name} failed, but every edit of the project's code that the record shows was changed back."
+            ),
+            Changes::Possible(command) => format!(
+                "No flags. The last {name} failed; {NO_EDIT}, but `{command}` may have changed it."
+            ),
+            Changes::None => format!("No flags. The last {name} failed, but {NO_EDIT}."),
+        },
         Tested::No => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
     }
 }

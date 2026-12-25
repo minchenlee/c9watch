@@ -871,7 +871,8 @@ files". Its words are to be taken literally:
   "tests ran only in another folder, or on another version of the code", or a
   test run passed, "but the record does not show on which changes". When it
   failed, and something after it can have run the tests again, the card names
-  that.
+  that. When every edit that the record shows was changed back after a failure in
+  another checkout, it says that.
 - *The last code edit* leaves out files that need no run (see below).
 - *The record shows only* selected tests, the tests of one package or tests in
   another language, when the commands and what they printed show no others.
@@ -948,14 +949,16 @@ session worked in one when
   the session changed no code in the project, a copy next to it counts too, and
   so does a worktree or a clone in a temporary folder.
 
-It did not when it took the checkout away with nothing committed in it, or made
-it to look at a commit (`--detach`, `HEAD~1`) and committed nothing.
+It did not when it took the checkout away with nothing committed in it, dropped
+its branch (`git branch -D login`), only added tests there, or made it to look at
+a commit (`--detach`, `HEAD~1`, `git checkout HEAD~1`) and committed nothing.
 
 The tests have to pass where the session worked. When they fail there, that
 raises a flag as it does in the project. A run in the project does not settle it:
 the project does not have that code. The other way round, a failure that was
 committed in the project stays open there when the work goes on in a worktree and
-the tests pass only in that ("it was not run again in the same folder").
+the tests pass only in that ("it was not run again in the same folder"). The same
+goes for changes that are in both when only the worktree has what mended them.
 
 Once the changes are in the project, the tests have to pass there, unless git
 says that it has just what was tested (`Fast-forward`). The command that brings
@@ -968,10 +971,24 @@ In any other checkout something was only tried. In a copy, for example (`cp -r .
 /tmp/try`), the code is broken to see whether the tests notice it. A run there
 counts for the work as long as both have the same code, and no longer once
 something was changed in only one of them. An install, a code generator and a new
-`.env` make no other code. When something that was tried there comes to the
-project, so do the runs that failed on it. The others raise no flag, and the card
-says that they are not on the work: "The last test run on the work passed, but a
-later one failed in another folder".
+`.env` make no other code. Files that a command copies there count from then on,
+until git puts them back (`git checkout -- .`, `git stash`, `git reset --hard`).
+
+A failure in a checkout that lacks some of the session's changes is not one of
+the work. That is how a new test is checked: it is copied to a worktree without
+the fix, where it has to fail. A folder that is made again is a new checkout.
+
+A checkout made at `HEAD` has the last commit of the project. When it is made at
+a branch by name or from a server, or updated from one (`git worktree add ../base
+main`, `git pull`, `git reset --hard origin/main`), the record does not show
+which version it has. The card does not take a run there for one of the work, and
+says that the record "does not show whether a run in another folder tested that".
+`git pull` in a clone of the project brings what the project has committed.
+
+When something that was tried in another checkout comes to the project, so do the
+runs that failed on it. The others raise no flag, and the card says that they are
+not on the work: "The last test run on the work passed, but a later one failed in
+another folder".
 
 **Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
 c9watch reads the whole command, how it ended and what it printed:

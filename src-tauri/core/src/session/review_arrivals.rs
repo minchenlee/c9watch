@@ -16,7 +16,7 @@
 //! ([`Reader::own_checkouts`]).
 
 use super::super::review::{is_inside, is_same};
-use super::super::shell_edits::{meant_for, new_branch, From, MeantFor};
+use super::super::shell_edits::{looks_at_a_commit, meant_for, new_branch, From, MeantFor};
 use super::copies::{is_written_over, written_over, Asides, Copied};
 use super::lost_tests::{Removed, TestChange};
 use super::undone::Versions;
@@ -164,6 +164,18 @@ impl Branches {
         of_checkout.extend(branch.map(str::to_string));
     }
 
+    pub fn has(&self, checkout: &Path) -> bool {
+        self.of.contains_key(checkout)
+    }
+
+    /// The checkouts whose branches are all among `names`.
+    pub fn only_on(&self, names: &[String]) -> Vec<PathBuf> {
+        let of = self.of.iter().filter(|(_, branches)| {
+            !branches.is_empty() && branches.iter().all(|branch| names.contains(branch))
+        });
+        of.map(|(checkout, _)| checkout.clone()).collect()
+    }
+
     /// The checkouts but `here` that `command` names, by their folder, a
     /// branch or a patch.
     fn named_in(&self, command: &str, here: &Path) -> Vec<PathBuf> {
@@ -267,6 +279,18 @@ impl Change {
         origin.is_some_and(|origin| origin.kept != Kept::Committed)
     }
 
+    /// `is_there`: whether what came at a time of the file at a path is left.
+    fn leave_out_what_went(&mut self, is_there: impl Fn(&(At, PathBuf)) -> bool) {
+        let Some(path) = self.path.as_ref().filter(|_| !self.came.is_empty()) else {
+            return;
+        };
+        let came = std::mem::take(&mut self.came).into_iter();
+        let (came, went): (Vec<_>, Vec<_>) =
+            came.partition(|(at, _)| is_there(&(*at, path.clone())));
+        self.came = came;
+        self.went.extend(went);
+    }
+
     /// Whether it came to the checkout `there`.
     fn has_come_to(&self, there: &Path) -> bool {
         self.came.iter().any(|(_, to)| is_same(to, there))
@@ -296,6 +320,31 @@ impl Reader<'_> {
         let meant_for = meant_for(words);
         if meant_for != MeantFor::Any {
             self.meant_for.insert(checkout.to_path_buf(), meant_for);
+        }
+    }
+
+    /// Whether something that was done in `checkout` came to another one.
+    pub(super) fn has_given(&self, checkout: &Path) -> bool {
+        self.changes.iter().any(|change| {
+            let place = change.place.as_ref();
+            !change.came.is_empty() && place.is_some_and(|place| is_same(&place.checkout, checkout))
+        })
+    }
+
+    /// `git checkout HEAD~1` in a worktree or a clone in which nothing was done
+    /// yet: it is there to look at that version.
+    pub(super) fn note_look(&mut self, checkout: &Path, words: &[String]) {
+        let has_own = || {
+            self.committed.contains(checkout)
+                || self.changes.iter().any(|change| {
+                    let place = change.place.as_ref();
+                    change.kind == Kind::Own
+                        && place.is_some_and(|place| is_same(&place.checkout, checkout))
+                })
+        };
+        if self.places.is_made(checkout) && looks_at_a_commit(words) && !has_own() {
+            self.meant_for
+                .insert(checkout.to_path_buf(), MeantFor::Look);
         }
     }
 
@@ -526,11 +575,7 @@ impl Reader<'_> {
             went.extend(origin.map(|origin| (change.when.order(), origin.path.clone())));
         }
         for change in self.changes.iter_mut().filter(|_| !went.is_empty()) {
-            if let Some(path) = change.path.clone().filter(|_| !change.came.is_empty()) {
-                change
-                    .came
-                    .retain(|(at, _)| !went.contains(&(*at, path.clone())));
-            }
+            change.leave_out_what_went(|came| !went.contains(came));
         }
         if path.is_some() {
             return;
@@ -568,11 +613,34 @@ impl Reader<'_> {
         });
         let there: HashSet<(At, PathBuf)> = there.collect();
         for change in &mut self.changes {
-            if let Some(path) = &change.path {
-                change
-                    .came
-                    .retain(|(at, _)| there.contains(&(*at, path.clone())));
-            }
+            change.leave_out_what_went(|came| there.contains(came));
+        }
+    }
+
+    /// What came to a copy of the work was there until it was put back, and the
+    /// work still has it. What ran there after that is known not to have it:
+    /// see [`super::copies`].
+    pub(super) fn keep_what_went(&mut self, checkouts: &HashSet<PathBuf>) {
+        let is_copy = |there: &Path| !checkouts.contains(there) && self.places.is_for_trying(there);
+        for change in &mut self.changes {
+            let went = std::mem::take(&mut change.went).into_iter();
+            change.came.extend(went.filter(|(_, to)| is_copy(to)));
+        }
+        let is_one = |change: &Change| {
+            let place = change.place.as_ref();
+            change.is_gone()
+                && change.origin.is_some()
+                && place.is_some_and(|place| is_copy(&place.checkout))
+        };
+        let turned = std::mem::take(&mut self.turned).into_iter();
+        let (kept, turned): (Vec<Change>, _) = turned.partition(is_one);
+        self.turned = turned;
+        if !kept.is_empty() {
+            self.changes.extend(kept.into_iter().map(|change| Change {
+                gone: Vec::new(),
+                ..change
+            }));
+            self.changes.sort_by_key(|change| change.when.order());
         }
     }
 

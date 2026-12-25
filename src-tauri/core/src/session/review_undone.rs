@@ -183,12 +183,17 @@ impl Versions {
     /// When git got what it has of the file at `path`, or of the folder as a
     /// whole. `None`: before the session, or that is not known.
     pub fn since(&self, checkout: &Path, path: &Path, from: From) -> Option<When> {
-        let commit = self.commits.get(checkout);
-        let is_there = |when: When| match from {
-            From::Index => true,
-            From::Head => commit.is_some_and(|commit| when.order() <= commit.order()),
-            From::Other => false,
-        };
+        match from {
+            From::Index => self.since_commit(checkout, path, None),
+            From::Head => self.since_commit(checkout, path, Some(self.last_commit(checkout)?)),
+            From::Other => None,
+        }
+    }
+
+    /// The same of what is in a `commit` of the session; without one, in the
+    /// index.
+    pub fn since_commit(&self, checkout: &Path, path: &Path, commit: Option<When>) -> Option<When> {
+        let is_there = |when: When| commit.is_none_or(|commit| when.order() <= commit.order());
         let mut staged = self.staged.get(checkout)?.iter().rev();
         let holds = |paths: &[PathBuf]| paths.iter().any(|staged| is_inside(path, staged));
         let last = staged.find(|staged| is_there(staged.when) && holds(&staged.paths))?;
@@ -260,7 +265,7 @@ pub(super) struct Undone<'a> {
 }
 
 /// What [`Undone`] says of one run: the fields of [`Ran`].
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Mark {
     is_on_undone: bool,
     is_on_part: bool,
@@ -331,6 +336,24 @@ impl<'a> Undone<'a> {
 }
 
 impl Ran {
+    fn mark(&self) -> Mark {
+        Mark {
+            is_on_undone: self.is_on_undone,
+            is_on_part: self.is_on_part,
+            lost_tests: self.lost_tests,
+        }
+    }
+
+    /// It ran on a copy of the work. What was put back there later is still as
+    /// it was in the work.
+    pub(super) fn is_on_a_copy(&mut self) {
+        Mark {
+            is_on_undone: self.is_on_undone,
+            is_on_part: self.is_on_part,
+            lost_tests: self.lost_tests,
+        } = self.before;
+    }
+
     pub(super) fn is_on(&mut self, mark: Mark) {
         self.is_on_undone |= mark.is_on_undone;
         self.is_on_part |= mark.is_on_part;
@@ -771,6 +794,7 @@ impl Reader<'_> {
         for run in &mut self.runs {
             if let Some(place) = &run.place {
                 let mark = undone.mark(run.has_passed(), place, |_| Some(run.when));
+                run.before = run.mark();
                 run.is_on(mark);
             }
         }
@@ -828,9 +852,9 @@ impl Work {
         run.result.is_none() || (run.lost_tests.is_none() && others.any(is_one))
     }
 
-    /// Whether the tests of the run `at`, which failed, had passed in a copy or
-    /// a worktree by then, and what they passed on there came after it: a fix
-    /// is made and tested in a copy, and the tests still fail without it.
+    /// Whether the tests of the run `at`, which failed, passed in a copy or a
+    /// worktree, and what they passed on there came here after it failed: a fix
+    /// is made and tested in a copy, and the tests fail without it.
     fn has_passed_elsewhere(&self, at: usize) -> bool {
         let run = &self.runs[at];
         let own = run.place.as_ref().map(|place| &place.checkout);
@@ -839,8 +863,8 @@ impl Work {
             return false;
         };
         let has_come = |(when, to): &(At, PathBuf)| *when > run.when.order() && to == own;
-        let mut before = self.runs[..at].iter().rev();
-        before.any(|pass| {
+        let mut others = self.runs[..at].iter().rev().chain(&self.runs[at + 1..]);
+        others.any(|pass| {
             let is_it = pass.has_passed() && pass.came.iter().any(has_come);
             let there = pass.place.as_ref().filter(|_| is_it);
             there.is_some_and(|there| {

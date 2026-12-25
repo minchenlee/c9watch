@@ -36,6 +36,10 @@ mod words;
 #[path = "review_asides_tests.rs"]
 mod asides;
 
+#[cfg(test)]
+#[path = "review_updates_tests.rs"]
+mod updates;
+
 /// The card of a record that an extractor read, with the built-in danger
 /// rules.
 fn card(provider: SessionProvider, raw: RawActivity, home: Option<&Path>) -> SessionReview {

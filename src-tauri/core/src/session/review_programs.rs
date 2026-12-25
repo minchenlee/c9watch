@@ -184,7 +184,8 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
                 None => may_edit(true),
             },
             ("repo", "clone") => Some(Does::NewCheckout {
-                of: None,
+                from: None,
+                is_last: false,
                 is_clone: true,
             }),
             ("repo", "sync") | ("pr", "checkout") => Some(Does::FromGit),

@@ -32,6 +32,26 @@ use std::sync::LazyLock;
 /// A command is shown with this many characters.
 const SHOWN_MAX_CHARS: usize = 60;
 
+/// The options of `git checkout`, `git worktree add`, `git clone` and others
+/// that take a value.
+const WITH_VALUE: &[&str] = &[
+    "-b",
+    "-B",
+    "-c",
+    "-C",
+    "--create",
+    "--force-create",
+    "--orphan",
+    "--reason",
+    "--branch",
+    "--depth",
+    "-o",
+    "--origin",
+    "--reference",
+    "--config",
+    "--onto",
+];
+
 /// Something that a part of a command does.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Act {
@@ -107,15 +127,21 @@ pub(crate) enum Does {
     BringBack,
     /// `git stash drop`
     ThrowAway,
-    /// `git worktree add`, `git clone`: the folder is that of a new
-    /// checkout. `of`: a folder of the one whose last commit it has, when it
-    /// has that.
-    NewCheckout { of: Option<PathBuf>, is_clone: bool },
+    /// `git worktree add`, `git clone`: the folder is that of a new checkout.
+    NewCheckout {
+        /// A folder of the one on this computer that it is made from.
+        from: Option<PathBuf>,
+        /// It has the last commit of that one.
+        is_last: bool,
+        is_clone: bool,
+    },
     /// `git switch -c fix`: the checkout is on a new branch, with the files as
     /// they are.
     NewBranch,
     /// `git worktree remove`: takes the checkout in this folder away.
     DropCheckout(PathBuf),
+    /// `git branch -D`: takes these branches away, with what only they have.
+    DropBranches(Vec<String>),
     /// `git push`: what is committed in the checkout is somewhere else too.
     Push,
     /// `git clean -fd`: takes away the files that git does not have.
@@ -510,18 +536,20 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
         "add" | "stage" => return staged(args, cx),
         "merge" => Does::Merge,
         "pull" | "rebase" => Does::Update,
-        "clone" => Does::NewCheckout {
-            of: cloned(args, cx),
-            is_clone: true,
-        },
+        "clone" => {
+            let from = cloned(args, cx);
+            Does::NewCheckout {
+                is_last: from.is_some() && has_all_of_it(args),
+                from,
+                is_clone: true,
+            }
+        }
         "worktree" => {
             let mut words = names().map(String::as_str);
             match words.next() {
                 Some("add") => Does::NewCheckout {
-                    of: cx
-                        .folder
-                        .filter(|_| has_last_commit(args))
-                        .map(Path::to_path_buf),
+                    from: cx.folder.map(Path::to_path_buf),
+                    is_last: cx.folder.is_some() && has_last_commit(args),
                     is_clone: false,
                 },
                 Some("remove") => Does::DropCheckout(cx.files(words)?.pop()?),
@@ -571,6 +599,7 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
             }
         }
         "branch" if has(&["-m", "-M", "--move"]) => Does::NewBranch,
+        "branch" if has(&["-D"]) => Does::DropBranches(names().cloned().collect()),
         "restore" => {
             let is_staged = has(&["--staged", "-S"]) || has_letter('S');
             if is_staged && !has(&["--worktree", "-W"]) && !has_letter('W') {
@@ -636,11 +665,102 @@ pub(super) fn new_branch(words: &[String]) -> Option<&str> {
     Some(name)
 }
 
+/// `git checkout HEAD~1`: whether the checkout is only at that commit then, and
+/// on no branch.
+pub(super) fn looks_at_a_commit(words: &[String]) -> bool {
+    let Some((command, args)) = of_git(words) else {
+        return false;
+    };
+    let mut names = args.iter().filter(|arg| !arg.starts_with('-'));
+    matches!(command.as_str(), "checkout" | "switch")
+        && named_branch(args).is_none()
+        && names
+            .next()
+            .is_some_and(|name| is_detached(args) || is_commit(name))
+}
+
+/// The branch that a checkout is on after the git command `words`, if that says
+/// it: `git switch main`.
+pub(super) fn branch_after(words: &[String]) -> Option<&str> {
+    let (command, args) = of_git(words)?;
+    let is_switch = matches!(command.as_str(), "checkout" | "switch") && !is_detached(args);
+    let name = names_of(args).into_iter().next();
+    new_branch(words).or(name.filter(|name| is_switch && !is_commit(name)))
+}
+
+/// What a git command can bring a checkout from another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NewVersion<'a> {
+    /// The branch, if the command says one.
+    pub branch: Option<&'a str>,
+    /// As the repository has it that this one is a clone of: `origin/main`.
+    pub is_remote: bool,
+    /// The checkout is on that branch then.
+    pub is_on_it: bool,
+}
+
+/// What the git command `words` can bring a checkout that was committed
+/// somewhere else since: `git pull`, `git reset --hard origin/main`, `git
+/// worktree add --detach /tmp/base main`. Not `git checkout HEAD~1`, which is
+/// older.
+pub(super) fn new_version(words: &[String]) -> Option<NewVersion<'_>> {
+    let (command, args) = match of_git(words)? {
+        // `gh repo clone me/app`
+        (repo, args) if repo == "repo" => args.split_first()?,
+        git => git,
+    };
+    let command = command.as_str();
+    let names = names_of(args);
+    let name = |at: usize| names.get(at).copied();
+    let name = match command {
+        "pull" => name(1),
+        "checkout" | "switch" | "rebase" | "reset" => Some(name(0)?),
+        "worktree" => Some(name(2)?),
+        "clone" => branch_to_clone(args),
+        _ => return None,
+    };
+    let is_older = |name: &str| {
+        let is_head = name.ends_with("HEAD") && name != "FETCH_HEAD";
+        is_head || name.contains(['~', '^']) || is_tag(name)
+    };
+    if name.is_some_and(is_older) {
+        return None;
+    }
+    let remote = name.and_then(|name| name.split_once('/'));
+    let remote = remote.filter(|(remote, _)| matches!(*remote, "origin" | "upstream"));
+    let own = name.filter(|name| *name != "FETCH_HEAD" && !is_commit(name));
+    let is_new = named_branch(args).is_some();
+    Some(NewVersion {
+        branch: remote.map(|(_, name)| name).or(own),
+        is_remote: remote.is_some() || command == "pull" || name == Some("FETCH_HEAD"),
+        is_on_it: matches!(command, "checkout" | "switch" | "worktree")
+            && own.is_some()
+            && !(is_new || is_detached(args)),
+    })
+}
+
+/// `git pull`, of the branch that the checkout is on.
+pub(super) fn is_pull(words: &[String]) -> bool {
+    let is_one = |arg: &String| arg.starts_with('-') || arg == "origin";
+    of_git(words).is_some_and(|(command, args)| command == "pull" && args.iter().all(is_one))
+}
+
 /// The command that the words of a git command name, and its arguments.
 fn of_git(words: &[String]) -> Option<(&String, &[String])> {
     let at = program_at(words)?.at + 1;
     let at = skip_options(words, at, GIT_OPTIONS);
     words.get(at..)?.split_first()
+}
+
+/// What a git command names, without the values of its options.
+fn names_of(args: &[String]) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut at = skip_options(args, 0, WITH_VALUE);
+    while let Some(name) = args.get(at) {
+        names.push(name.as_str());
+        at = skip_options(args, at + 1, WITH_VALUE);
+    }
+    names
 }
 
 /// The new branch that an option of a git command names: `-b fix`.
@@ -656,32 +776,31 @@ fn is_detached(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--detach" || arg == "-d")
 }
 
-/// Whether `name` stands for a commit, and is no branch of this repository:
-/// `HEAD~1`, `origin/main`, `1a2b3c4`, `v1.2.0`, `$BASE`.
+/// Whether `name` stands for a commit, and is no branch of this repository, or
+/// not one that it says: `HEAD~1`, `origin/main`, `1a2b3c4`, `v1.2.0`, `$BASE`,
+/// `-`.
 fn is_commit(name: &str) -> bool {
     let is_hash = name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit());
-    let number = name.strip_prefix('v').unwrap_or(name);
-    let is_tag = number.contains('.') && number.chars().all(|c| c.is_ascii_digit() || c == '.');
     let around = name.split('/').next().unwrap_or_default();
     is_hash
-        || is_tag
+        || name == "-"
+        || is_tag(name)
         || name.contains(['~', '^', '@', '$', '`'])
         || name.starts_with("HEAD")
         || (matches!(around, "origin" | "upstream" | "refs") && around != name)
 }
 
+/// `v1.2.0`
+fn is_tag(name: &str) -> bool {
+    let number = name.strip_prefix('v').unwrap_or(name);
+    number.contains('.') && number.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
 /// The commit or branch that `git worktree add` with its arguments names for
 /// the new checkout.
 fn named_version(args: &[String]) -> Option<&str> {
-    let mut names = Vec::new();
-    let mut at = 0;
-    while at < args.len() {
-        at = skip_options(args, at, &["-b", "-B", "--reason"]);
-        names.extend(args.get(at));
-        at += 1;
-    }
     // `add`, and the folder.
-    names.get(2).map(|name| name.as_str())
+    names_of(args).get(2).copied()
 }
 
 /// Whether what `git worktree add` with its arguments makes has the last
@@ -691,17 +810,39 @@ fn has_last_commit(args: &[String]) -> bool {
     is_head && !args.iter().any(|arg| arg == "--orphan")
 }
 
-/// The checkout on this computer whose last commit `git clone` with its
-/// arguments gets: `git clone . /tmp/try`.
+/// The checkout on this computer that `git clone` with its arguments gets:
+/// `git clone . /tmp/try`.
 fn cloned(args: &[String], cx: &Context) -> Option<PathBuf> {
-    let options = ["-b", "--branch", "--revision", "--no-checkout"];
-    let is_other = args
-        .iter()
-        .any(|arg| options.contains(&arg.as_str()) || arg.starts_with("--branch="));
-    let source = args.iter().find(|arg| !arg.starts_with('-'))?;
+    let source = names_of(args).into_iter().next()?;
     let is_path = source.starts_with(['.', '/', '~']) && !source.ends_with(".git");
-    let files = (is_path && !is_other).then(|| cx.files([source.as_str()].into_iter()))??;
+    let files = is_path.then(|| cx.files([source].into_iter()))??;
     files.into_iter().next()
+}
+
+/// Whether what `git clone` with its arguments makes has the last commit of
+/// the checkout that it gets.
+fn has_all_of_it(args: &[String]) -> bool {
+    let is_none = |arg: &String| arg.starts_with("--revision") || arg == "--no-checkout";
+    branch_to_clone(args).is_none() && !args.iter().any(is_none)
+}
+
+/// The branch that `git clone` with its arguments gets, or the tag.
+fn branch_to_clone(args: &[String]) -> Option<&str> {
+    args.iter().enumerate().find_map(|(at, arg)| {
+        let next = || args.get(at + 1).map(String::as_str);
+        match arg.as_str() {
+            "-b" | "--branch" => next(),
+            arg => arg.strip_prefix("--branch="),
+        }
+    })
+}
+
+/// The name of the repository that `git clone` gets, as its address has it.
+pub(super) fn cloned_name(words: &[String]) -> Option<&str> {
+    let command = words.iter().position(|word| word == "clone")?;
+    let source = names_of(words.get(command + 1..)?).into_iter().next()?;
+    let name = source.trim_end_matches('/').rsplit(['/', ':']).next()?;
+    Some(name.trim_end_matches(".git"))
 }
 
 /// What the checkout that `words` makes is there for, or the one in which they
@@ -903,34 +1044,12 @@ fn new_checkout(segment: &Segment, cx: &Context) -> Option<PathBuf> {
     let command = words
         .iter()
         .position(|word| matches!(word.as_str(), "clone" | "add"))?;
-    let with_value = [
-        "-b",
-        "-B",
-        "--reason",
-        "--branch",
-        "--depth",
-        "-o",
-        "--origin",
-        "--reference",
-        "-c",
-        "--config",
-    ];
-    let at = skip_options(words, command + 1, &with_value);
-    let first = words.get(at)?;
-    let path = if words[command] == "clone" {
-        let after = skip_options(words, at + 1, &with_value);
-        match words.get(after) {
-            Some(folder) => folder.clone(),
-            // The name of the repository.
-            None => {
-                let name = first.trim_end_matches('/').rsplit(['/', ':']).next()?;
-                name.trim_end_matches(".git").to_string()
-            }
-        }
-    } else {
-        first.clone()
+    let names = names_of(&words[command + 1..]);
+    let path = match words[command].as_str() {
+        "clone" => names.get(1).copied().or_else(|| cloned_name(words))?,
+        _ => names.first()?,
     };
-    cx.files([path.as_str()].into_iter())?.into_iter().next()
+    cx.files([path].into_iter())?.into_iter().next()
 }
 
 #[cfg(test)]
@@ -1161,12 +1280,14 @@ mod tests {
     fn where_a_command_does_it() {
         use Does::*;
         // Of the last commit in that folder, or of another version.
-        let worktree = |of: Option<&str>| NewCheckout {
-            of: of.map(PathBuf::from),
+        let worktree = |from: &str, is_last: bool| NewCheckout {
+            from: Some(PathBuf::from(from)),
+            is_last,
             is_clone: false,
         };
-        let clone = |of: Option<&str>| NewCheckout {
-            of: of.map(PathBuf::from),
+        let clone = |from: Option<&str>, is_last: bool| NewCheckout {
+            from: from.map(PathBuf::from),
+            is_last,
             is_clone: true,
         };
         for (command, expected, folder) in [
@@ -1179,37 +1300,49 @@ mod tests {
             ("docker compose exec web npm test", Run, Some("/work/app")),
             (
                 "git worktree add ../base main",
-                worktree(None),
+                worktree("/work/app", false),
                 Some("/work/base"),
             ),
             (
                 "git worktree add -b fix ../fix origin/main",
-                worktree(None),
+                worktree("/work/app", false),
                 Some("/work/fix"),
             ),
             (
                 "git worktree add -b fix ../fix",
-                worktree(Some("/work/app")),
+                worktree("/work/app", true),
                 Some("/work/fix"),
             ),
             (
                 "git -C ../lib worktree add --detach /work/base HEAD",
-                worktree(Some("/work/lib")),
+                worktree("/work/lib", true),
                 Some("/work/base"),
             ),
             (
                 "git clone --depth 1 https://git.test/me/lib.git",
-                clone(None),
+                clone(None, false),
                 Some("/work/app/lib"),
             ),
-            ("git clone me:lib /tmp/lib", clone(None), Some("/tmp/lib")),
             (
-                "git clone -q . /tmp/lib",
-                clone(Some("/work/app")),
+                "git clone me:lib /tmp/lib",
+                clone(None, false),
                 Some("/tmp/lib"),
             ),
-            ("git clone -b fix . /tmp/lib", clone(None), Some("/tmp/lib")),
-            ("gh repo clone me/lib", clone(None), Some("/work/app/lib")),
+            (
+                "git clone -q . /tmp/lib",
+                clone(Some("/work/app"), true),
+                Some("/tmp/lib"),
+            ),
+            (
+                "git clone -b fix . /tmp/lib",
+                clone(Some("/work/app"), false),
+                Some("/tmp/lib"),
+            ),
+            (
+                "gh repo clone me/lib",
+                clone(None, false),
+                Some("/work/app/lib"),
+            ),
         ] {
             // `/tmp` is a link on macOS.
             let folder = folder.map(|folder| absolute_path(folder, None, None));
@@ -1346,6 +1479,96 @@ mod tests {
         ] {
             let words: Vec<String> = command.split(' ').map(str::to_string).collect();
             assert_eq!(meant_for(&words), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn what_a_checkout_can_have_then() {
+        let words =
+            |command: &str| -> Vec<String> { command.split(' ').map(str::to_string).collect() };
+        for (command, expected) in [
+            // The branch, whether it is that of the server, and whether the
+            // checkout is on it.
+            ("git pull", Some((None, true, false))),
+            ("git pull origin fix", Some((Some("fix"), true, false))),
+            (
+                "git reset --hard origin/main",
+                Some((Some("main"), true, false)),
+            ),
+            (
+                "git -C ../x checkout main",
+                Some((Some("main"), false, true)),
+            ),
+            ("git switch --detach fix", Some((Some("fix"), false, false))),
+            ("git checkout FETCH_HEAD", Some((None, true, false))),
+            ("git checkout 1a2b3c4d", Some((None, false, false))),
+            ("git rebase main", Some((Some("main"), false, false))),
+            (
+                "git worktree add ../x fix",
+                Some((Some("fix"), false, true)),
+            ),
+            (
+                "git worktree add -b fix ../x origin/main",
+                Some((Some("main"), true, false)),
+            ),
+            (
+                "git worktree add --detach ../x main",
+                Some((Some("main"), false, false)),
+            ),
+            ("git clone me:app /tmp/x", Some((None, false, false))),
+            (
+                "git clone -b fix me:app /tmp/x",
+                Some((Some("fix"), false, false)),
+            ),
+            ("gh repo clone me/app", Some((None, false, false))),
+            // It has the last commit, or an older one.
+            ("git worktree add ../x", None),
+            ("git worktree add ../x HEAD", None),
+            ("git reset --hard", None),
+            ("git reset --hard HEAD~1", None),
+            ("git checkout v1.2.0", None),
+            ("git merge fix", None),
+            ("git status", None),
+        ] {
+            let words = words(command);
+            let version = new_version(&words);
+            let version = version.map(|new| (new.branch, new.is_remote, new.is_on_it));
+            assert_eq!(version, expected, "{command}");
+        }
+        for (command, expected) in [
+            ("git checkout fix", Some("fix")),
+            ("git checkout -b fix main", Some("fix")),
+            ("git switch -c fix", Some("fix")),
+            ("git worktree add ../x", Some("x")),
+            ("git status", None),
+        ] {
+            assert_eq!(branch_after(&words(command)), expected, "{command}");
+        }
+        for (command, expected) in [
+            ("git clone --depth 1 . /tmp/x", Some(".")),
+            ("git clone -b fix --depth 1 me:app /tmp/x", Some("app")),
+            ("gh repo clone me/app /tmp/x", Some("app")),
+            ("git status", None),
+        ] {
+            assert_eq!(cloned_name(&words(command)), expected, "{command}");
+        }
+        for (command, expected) in [
+            ("git pull", true),
+            ("git pull --ff-only origin", true),
+            ("git pull origin fix", false),
+            ("git fetch", false),
+        ] {
+            assert_eq!(is_pull(&words(command)), expected, "{command}");
+        }
+        for (command, expected) in [
+            ("git checkout HEAD~1", true),
+            ("git checkout 1a2b3c4d", true),
+            ("git switch --detach v1.2.0", true),
+            ("git checkout main", false),
+            ("git checkout -b fix HEAD~1", false),
+            ("git status", false),
+        ] {
+            assert_eq!(looks_at_a_commit(&words(command)), expected, "{command}");
         }
     }
 
